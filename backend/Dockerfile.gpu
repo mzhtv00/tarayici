@@ -1,0 +1,13 @@
+# Official COLMAP runtime including CUDA. Pin the tested Linux image.
+FROM colmap/colmap@sha256:4ffca49467bed9f1aef6944c5822d3da3b9257b3253fb4f0e22c012673185d98
+WORKDIR /app
+ENV PATH="/opt/venv/bin:${PATH}" DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-venv ca-certificates tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* && python3 -m venv /opt/venv
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY *.py ./
+COPY models ./models
+EXPOSE 8000
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

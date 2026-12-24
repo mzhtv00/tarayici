@@ -1,0 +1,119 @@
+# Tarayıcı
+
+Telefondan veya bilgisayardan belgeyi aranabilir PDF, Word ve metne dönüştürür. Obje taramasında fotoğrafları eşleştirir, derinliği ve siluetleri birleştirerek STL üretir.
+
+## Teknoloji seçimi
+
+- **React + TypeScript + Vite:** küçük ve hızlı web arayüzü, mobil tarayıcı uyumu.
+- **FastAPI + OpenCV:** görsel kabulü, belge perspektif düzeltme ve görüntü iyileştirme.
+- **Tesseract OCR (tur+eng) + ReportLab** ile aranabilir PDF oluşturma.
+- **python-docx:** OCR metnini düzenlenebilir Word belgesi olarak verme.
+- **Docker Compose:** web ve API'yi tek komutla başlatma.
+- **QR kod:** telefon tarayıcısını aynı tarama oturumuna bağlama.
+
+## El yazısı ve kaynak kod
+
+Windows'ta Ollama'yı aç. `ollama list` çıktısında `qwen3.5:4b` yoksa bir defa `ollama pull qwen3.5:4b` çalıştır. Docker Desktop, Windows'taki Ollama'ya `host.docker.internal:11434` üzerinden bağlanır. Docker dışında varsayılan adres `127.0.0.1:11434`. Yerel görsel modeli `OCR_MODEL` ile seçebilirsin.
+
+**Belge tara → Metni tanı ve incele** ile başla. Otomatik mod dört yöndeki okumayı karşılaştırır. Kod yapısı veya çok sayıda düşük güvenli kelime görürse sayfayı yerel görsel modele iletir. El yazısı ve kod modunda model her sayfada kullanılır. Basılı metin modu yalnızca Tesseract kullanır.
+
+Sarı işaretler kontrol önerisidir. İşaretlenmemiş bölümlerde de eksik veya eklenmiş satırlar olabilir. Kaynak kodda operatörleri, değişkenleri ve parantezleri asıl sayfayla karşılaştır. **Metni düzelt** ile düzenleyip kaydet ve çıktıları indir. Sayfa eklendiğinde metin yeniden tanınacağı için düzeltmeleri tüm sayfaları ekledikten sonra yap.
+
+## 3D obje taraması
+
+1. **3D obje tara** seçeneğinden oturumu başlat. Telefonla QR kodunu okut veya masaüstünde birden çok görsel seç. Obje fotoğraflarının uzun kenarı 1920 piksel ile sınırlanır. Toplu yüklemede en fazla üç dosya aynı anda gönderilir.
+2. Tek bir nesneyi düz ve kontrastlı bir zemine yerleştir. **Taramayı başlat** ile arka kamera açılır. Sunucu 432 piksele kadar küçük önizlemelerde önce OpenCV ile kontrastı değerlendirir, gerektiğinde [U²-Net küçük modelini](backend/models/README.md) yerel olarak çalıştırır. Önizlemeler kaydedilmez.
+3. Önden başla. Yandan ve üstten de göster. Her açıda telefonu kısa süre sabit tut. Sistem uygun kareleri otomatik kaydeder. **Durdur** ile otomatik çekimi duraklatıp elle çekebilir veya **Modeli aç ve düzelt** bağlantısıyla aynı telefondan modele geçebilirsin. **Kontrol et** filtresi elle çekilen veya yüklenen sorunlu kareleri gösterir.
+4. Nesne sabitse ilk kamera yönü ön kabul edilir. Obje dönüyorsa **Objeyi çeviriyorum** seçeneğini kullan veya yönü elle belirle. Kamera yönü ancak kullanılabilir bir kareden ve sensör ya da elle seçilen açıdan gelir. Yön ölçümü yüzey kapsamasını göstermez.
+5. Çekimi durdur. **3D önizleme → Tüm kareler** bölümünde fotoğraf sayısını taşıyan işlem düğmesine bas. Bu işlem için nesne sınırı bulunan en az dört kare gerekir. Birbirine yakın açılarla nesnenin çevresini birkaç farklı yükseklikten çek. Sabit ışık ve odak kullan. Parlama, aşırı bulanıklık ve boş yüzeyler eşleşmeyi zorlaştırır.
+6. İşlem ilerledikçe aşama ve fotoğraf çifti sayısı gösterilir. İşlem sırasında yeni fotoğraf eklemek veya sınır değiştirmek mevcut hesaplamayı durdurur. Yeni çekimleri bitirdikten sonra tekrar başlat. Sayfayı kapatsan da yerel sunucu çalıştığı sürece işlem devam eder.
+7. **Derinlik** işaretli fotoğraflarda nesne üzerinde geçerli stereo örnekler bulundu. **Yalnızca sınır** işaretli kareler, derinlikleri güvenilir olmadığı için dış şekli sınırlar. **Eşleşmedi** işaretli fotoğraflar modele katılmaz. İlk çekimde verilen uyarı ile son eşleştirme sonucu farklı olabilir.
+8. Modeli sürükleyerek döndür ve büyüteçle incele. Hatalı karede **Düzelt** düğmesini aç. **Ekle** veya **Sil** ile maskeyi değiştir. **Modele uygula** hazır modeli kayıtlı derinlikleri kullanarak yeniden oluşturur. **İlk sınıra dön** düzenlemeyi kaldırır. İçeriden silinen alan modelde delik açabilir.
+9. **Model uzunluğu** alanına nesnenin uzun ekseninin gerçek ölçüsünü milimetre olarak gir. Başlangıç değeri 100 mm’dir. **STL indir** önizlemeyle aynı ölçekteki modeli verir.
+
+### Ayrıntılı modelin çalışma koşulları
+
+**Tüm kareler** için NVIDIA GPU ve COLMAP’ın ALIKED ve LightGlue destekli sürümü gerekir. Windows üzerinde yerel API, CUDA destekli COLMAP 4.2.1 ile denendi. Gerekirse `SCAN_COLMAP` ortam değişkenine çalıştırılabilir dosyanın tam yolunu ata. Docker ile çalıştırırken aşağıdaki GPU yapılandırmasını kullan.
+
+### Docker ile ayrıntılı 3D tarama
+
+Windows'ta NVIDIA sürücüsü ve WSL 2 tabanlı Docker Desktop Linux motoru çalışırken proje kökünde PowerShell aç.
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build -d
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec backend nvidia-smi -L
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec backend colmap -h
+```
+
+Node.js kuruluysa ilk komutun kısayolu `npm run docker:gpu`. Tarayıcıda http://localhost:8080 adresini aç. **3D obje tara → Tüm kareler** ile fotoğrafları işle. İlk çalıştırmada COLMAP model ağırlıklarını internetten indirir. Model önbelleği `colmap-cache`, taramalar `scan-data` biriminde kalır. Windows'taki `backend/uploads` klasörü ayrı tutulur.
+
+GPU yapılandırması yalnızca arka ucu değiştirir. ALIKED ve LightGlue işlemcide, PatchMatch derinlik ölçümü NVIDIA GPU'da çalışır. Günlükleri `docker compose logs -f backend` ile izle. Durdurmak için `docker compose stop`, tekrar açmak için `docker compose start` kullan. Tekrar derlerken iki Compose dosyasını da belirt. Yalnızca temel dosya ile `up --build` çalıştırmak GPU desteği olmayan kuruluma döner.
+
+Arka uç [COLMAP nesne maskeleri](https://colmap.github.io/faq.html#mask-image-regions) ile eşleştirme yapar. Döndürülmüş kareleri birleştirmek için SIFT eşleşmelerini ekler. Kamera konumlarını çözer, ekran kartında PatchMatch çalıştırır ve [derinlik haritalarını](https://colmap.github.io/format.html#depth-and-normal-maps) sınırlarla ortak bir hacimde birleştirir. Ayrı çekim grupları varsa yönleri, renkleri ve siluetleri karşılaştırır. Kamera konumları ve derinlikler oturum klasöründe saklanır. Yeni fotoğraf eklendiğinde hesaplama yenilenir.
+
+Yüzey ayrıntısı için aynı bölgenin birden fazla açıdan görünmesi gerekir. Örtülü veya yansımalı bölgeler, tekrarlayan desenler ve düz renkli yüzeyler ölçüm hatasına yol açabilir. Üst ve alt yüz ayrı çekildiyse aralarında ortak yan yüzlerin bulunduğu geçiş kareleri çek. Algılanamayan yüzeyler yaklaşık tamamlanır. Geometrik doğruluk için bir referans ölçüsüyle kontrol et.
+
+### Hızlı taslak
+
+**Hızlı taslak** sekmesi, iki veya üç dik görünüşün siluetlerini kesiştirir. Üst görünüşte nesnenin önü aşağıya, yan görünüşte sağa baksın. İsteğe bağlı ön görünüşte taban altta olsun. Gerekirse kareleri seç veya döndür. Bu seçenek GPU gerektirmez ve yüzey derinliğini ölçmez.
+
+Obje oturumunu tekrar açmak için masaüstündeki adresi `#` sonrasındaki kimlikle birlikte sakla. Dosyalar, algılama sonuçları ve son STL seçimleri `backend/uploads` altında saklanır. Oturum bağlantısı fotoğraflara erişim sağlar.
+
+## Çalıştırma
+
+Docker ile:
+
+```sh
+docker compose up --build
+```
+
+Web arayüzü `http://localhost:8080` adresinde açılır. Telefon kamerası tarayıcıda güvenli bağlam (HTTPS veya localhost) gerektirir. Telefonu QR ile bağlamak için uygulamayı HTTPS alan adı üzerinden sunun; bilgisayarın LAN IP'sini HTTP ile kullanmak çoğu telefonda kamera izni vermez.
+
+Yerel geliştirmede proje kök klasöründe tek terminalden başlatın:
+
+```powershell
+npm run dev
+```
+
+Bu komut FastAPI ve Vite arayüzünü birlikte başlatır. İlk kurulumda `npm install` ve `python -m pip install -r backend/requirements.txt` komutlarını proje kökünde çalıştırın. OCR için Tesseract 5 ile `tur` ve `eng` dil verileri gerekir. Dockerfile bu paketleri kurar. Tarayıcıda terminalin verdiği **Local** adresini açın. `http://127.0.0.1:8000/api/health` yalnızca API sağlık kontrolüdür.
+
+QR, geliştirme modunda bilgisayarın Wi-Fi/Ethernet IP adresini kullanır; telefon ve bilgisayar aynı ağa bağlı olmalı. Canlı kamera tarayıcı izni için HTTPS istediğinden, `http://192.168...` ile telefon sayfası açılsa bile kamera engellenebilir. HTTPS tüneli/alan adı kullanıyorsanız Vite portunu sabitleyip başlamadan önce PowerShell'de ayarlayın: `$env:SCAN_PORT='5173'; $env:SCAN_PUBLIC_URL='https://alan-adiniz'; npm run dev`. QR bu HTTPS adresini kullanır. Üretimde HTTPS reverse proxy arkasında çalıştırın.
+
+### Telefonda HTTPS ile tarama (Windows, geçici test adresi)
+
+Cloudflare Quick Tunnel hesap veya alan adı olmadan geçici `trycloudflare.com` HTTPS adresi verir. Bu adres geçicidir; terminal kapanınca tünel kapanır. Tünel URL'si olan herkes yerel geliştirme sunucusuna erişebilir, bu yüzden gerçek/özel belgelerle test etmeyin.
+
+1. PowerShell'de `winget install -e --id Cloudflare.cloudflared` komutuyla `cloudflared` kurun. Kurulum bitince PowerShell'i kapatıp yeniden açın; `cloudflared --version` çalıştığını doğrular. Cloudflare, Windows sürümünü resmi indirme sayfasında da sunuyor.
+2. Eski Vite terminalini `Ctrl+C` ile kapatın. Proje kökünde PowerShell terminal 1'de uygulamayı başlatın:
+
+   ```powershell
+   $env:SCAN_PORT='5173'
+   npm run dev
+   ```
+
+   `[api] Backend is ready` ve Vite'ın `localhost:5173` satırlarını bekleyin.
+3. İkinci PowerShell terminalinde tüneli açın:
+
+   ```powershell
+   cloudflared tunnel --url http://127.0.0.1:5173
+   ```
+
+   Çıktıda `https://....trycloudflare.com` benzeri adres görünür. Tünel terminalini açık bırakın.
+4. İlk terminalde `Ctrl+C` ile uygulamayı durdurup HTTPS adresini QR'a tanıtın. `....` kısmını kendi tünel adresinle değiştir:
+
+   ```powershell
+   $env:SCAN_PORT='5173'
+   $env:SCAN_PUBLIC_URL='https://....trycloudflare.com'
+   npm run dev
+   ```
+
+5. Bilgisayarda da aynı `https://....trycloudflare.com` adresini aç. Tarama oturumu başlat; QR artık localhost yerine bu HTTPS adresini taşır. Telefonla QR'ı okut ve kamera iznini ver. Tünel ve uygulama terminallerini açık tut.
+
+Yeni bir Quick Tunnel başlattığında URL değişir; 4. adımdaki `SCAN_PUBLIC_URL` değerini yeni URL ile güncelle. Vite, tünel host adını yalnızca bu adrese izin verecek şekilde kabul eder.
+
+## Şu an çalışan akış
+
+1. Belge veya obje oturumu açılır; masaüstünde QR gösterilir.
+2. Telefon QR bağlantısını açar, kamera izni alır ve JPEG görüntüyü API'ye yükler. Obje ekranında dosya seçerek birden fazla görseli toplu yüklemek de mümkündür.
+3. Basılı sayfalarda PDF, görüntü üzerinde aranabilir metin katmanı içerir. Görsel modelle okunan veya elle düzeltilen sayfalar seçilebilir dijital metin olarak dizilir. Word ve TXT çıktıları aynı metni kullanır.
+4. Obje oturumları yeniden açılabilir. Sayfa yenilendiğinde belge oturumu da bağlantıdan geri yüklenir. Bu bağlantıyı gizli tutun. Belge oturumu bilgisi API belleğinde tutulduğu için yeniden başlatmada sıfırlanır.

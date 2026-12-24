@@ -1,0 +1,15 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      OCR_OLLAMA_URL: http://host.docker.internal:11434
+      OCR_MODEL: ${OCR_MODEL:-qwen3.5:4b}
+    volumes: ["scan-data:/app/uploads"]
+    restart: unless-stopped
+  web:
+    build: .
+    ports: ["8080:80"]
+    depends_on: [backend]
+    restart: unless-stopped
+volumes:
+  scan-data:

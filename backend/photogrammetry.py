@@ -1,0 +1,218 @@
+"""Local COLMAP reconstruction. Camera poses and metric-free depth are cached separately from STL."""
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+
+def image_mask(view, width, height):
+    mask = np.zeros((height, width), np.uint8)
+    if view.get("outline"):
+        for polygon, value in [(view["outline"], 255), *((h, 0) for h in view.get("holes", []))]:
+            coords = np.int32(np.round(np.asarray(polygon) * [width, height]))
+            cv2.fillPoly(mask, [coords], value)
+    return mask
+
+
+def read_poses(folder):
+    cameras = {}
+    for line in (folder / "cameras.txt").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        key, model, width, height, *params = line.split()
+        if model != "SIMPLE_PINHOLE":
+            raise ValueError("Kamera modeli desteklenmiyor.")
+        f, x, y = map(float, params)
+        cameras[key] = [f / int(width), f / int(height), x / int(width), y / int(height)]
+    lines = [l for l in (folder / "images.txt").read_text().splitlines() if not l.startswith("#")]
+    result = {}
+    for line in lines[::2]:
+        row = line.split()
+        rot = Rotation.from_quat(np.roll(np.asarray(row[1:5], float), -1)).as_matrix()
+        result[int(Path(row[9]).stem)] = (np.array(cameras[row[8]]), rot, np.array(row[5:8], float))
+    return result
+
+
+def read_depth(path):
+    # COLMAP single-channel depth map, width&height&channels& followed by floats.
+    with path.open("rb") as fh:
+        header = fh.read(64).split(b"&", 3)
+        w, h, channels = (int(item) for item in header[:3])
+        if channels != 1 or not 0 < w * h <= 16_000_000:
+            raise ValueError("Derinlik haritası okunamadı.")
+        fh.seek(64 - len(header[3]))
+        return np.fromfile(fh, dtype="<f4").reshape(h, w)
+
+
+def run(work, name, cancel, monitor=None, **options):
+    exe = shutil.which(os.environ.get("SCAN_COLMAP", "colmap"))
+    if not exe:
+        raise ValueError("Ayrıntılı tarama için sunucuda CUDA destekli COLMAP 4.2 gerekli.")
+    cmd = [exe, name]
+    for key, val in options.items():
+        cmd.extend(["--" + key.replace("__", "."), str(val)])
+    log = work / (name + ".log")
+    with log.open("wb") as fp:
+        process = subprocess.Popen(cmd, stdout=fp, stderr=subprocess.STDOUT,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        deadline = time.monotonic() + 1800
+        try:
+            while process.poll() is None:
+                if cancel.wait(.35):
+                    raise InterruptedError
+                if monitor:
+                    monitor()
+                if time.monotonic() > deadline:
+                    raise ValueError("İşlem zaman sınırını aştı. Daha küçük bir fotoğraf grubu kullan.")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+    if process.returncode:
+        if name == "mapper":
+            raise ValueError("Kareler ortak bir konuma yerleşmedi. Ara açılar ve daha belirgin yüzey ayrıntıları gerekli.")
+        if name == "patch_match_stereo":
+            raise ValueError("Derinlik hesaplanamadı. CUDA destekli COLMAP ve NVIDIA sürücüsünü kontrol et.")
+        raise ValueError(f"COLMAP işlemi tamamlanamadı ({name}). Sunucudaki {log.name} dosyasını kontrol et.")
+
+
+def prepare(work, files, views):
+    images, masks = work / "images", work / "masks"
+    images.mkdir(exist_ok=True)
+    masks.mkdir(exist_ok=True)
+    (work / "wide").mkdir(exist_ok=True)
+    sizes = set()
+    for path, view in zip(files, views):
+        photo = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if photo is None:
+            raise ValueError(f"Kare {view['number']} açılamadı.")
+        h, w = photo.shape
+        sizes.add((w, h))
+        target = images / path.name
+        if not target.exists():
+            try:
+                os.link(path, target)
+            except OSError:
+                shutil.copyfile(path, target)
+        mask = image_mask(view, w, h)
+        # Avoid tracking the stationary table when a subject is rotated by hand.
+        wide = cv2.dilate(mask, np.ones((7, 7), np.uint8))
+        cv2.imwrite(str(work / "wide" / (path.name + ".png")), wide)
+        if mask.any():
+            r = max(1, round(max(h, w) * .0035))
+            mask = cv2.erode(mask, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+        if not cv2.imwrite(str(masks / (path.name + ".png")), mask):
+            raise ValueError("Kare maskesi yazılamadı.")
+    return len(sizes) == 1
+
+
+def add_rotated_matches(database, sift):
+    """Add rotation-invariant tracks, particularly for cameras rolled 180 degrees."""
+    divisor = 2147483647  # COLMAP database pair_id encoding
+    with closing(sqlite3.connect(database)) as dst, closing(sqlite3.connect(sift)) as src, dst:
+        # Weak learned pairs between opposite faces can join two unrelated poses.
+        dst.execute("DELETE FROM two_view_geometries WHERE rows < 28")
+        ids = dict(dst.execute("SELECT name, image_id FROM images"))
+        mapping = {key: ids[name] for name, key in src.execute("SELECT name,image_id FROM images")}
+        offsets = {}
+        for i, n, cols, blob in src.execute("SELECT image_id,rows,cols,data FROM keypoints"):
+            k = mapping[i]
+            offset, width, old = dst.execute("SELECT rows,cols,data FROM keypoints WHERE image_id=?", (k,)).fetchone()
+            if width == cols:
+                offsets[i] = offset
+                dst.execute("UPDATE keypoints SET rows=?,data=? WHERE image_id=?",
+                            (offset + n, (old or b"") + (blob or b""), k))
+        for pid, n, raw in src.execute("SELECT pair_id,rows,data FROM two_view_geometries WHERE rows>=19"):
+            i, j = divmod(pid, divisor)
+            if i not in offsets or j not in offsets:
+                continue
+            k, l = mapping[i], mapping[j]
+            key = min(k, l) * divisor + max(k, l)
+            pairs = np.frombuffer(raw, np.uint32).reshape(-1, 2) + np.uint32([offsets[i], offsets[j]])
+            if k > l:
+                pairs = pairs[:, ::-1]
+            prev = dst.execute("SELECT rows,data FROM two_view_geometries WHERE pair_id=?", (key,)).fetchone()
+            if prev:
+                dst.execute("UPDATE two_view_geometries SET rows=?,data=? WHERE pair_id=?",
+                            (n + prev[0], prev[1] + pairs.tobytes(), key))
+            else:
+                dst.execute("INSERT INTO two_view_geometries (pair_id,rows,cols,data,config) VALUES (?,?,2,?,3)",
+                            (key, n, pairs.tobytes()))
+    # Only geometric tracks are used by mapper. Descriptors from different
+    # extractors have different formats and are never mixed for matching.
+
+
+def estimate(work, files, views, progress, cancel):
+    images, db = work / "images", work / "features.db"
+    progress(3, "Fotoğraflar ve nesne sınırları hazırlanıyor")
+    shared = prepare(work, files, views)
+    progress(8, "Yüzey noktaları aranıyor")
+    run(work, "feature_extractor", cancel, database_path=db, image_path=images,
+        ImageReader__mask_path=work / "masks", ImageReader__single_camera=int(shared),
+        ImageReader__camera_model="SIMPLE_PINHOLE", ImageReader__default_focal_length_factor=.82,
+        FeatureExtraction__type="ALIKED_N16ROT", FeatureExtraction__use_gpu=0,
+        FeatureExtraction__num_threads=2, FeatureExtraction__max_image_size=1280,
+        AlikedExtraction__max_num_features=2200, AlikedExtraction__min_score=.025)
+    progress(18, "Fotoğraf çiftlerinde ortak noktalar eşleştiriliyor")
+    pairs = len(files) * (len(files) - 1) // 2
+    def count_pairs():
+        try:
+            with closing(sqlite3.connect(db, timeout=.05)) as connection:
+                n = connection.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+            progress(18 + int(24 * n / pairs), f"Ortak yüzey noktaları eşleştiriliyor · {n}/{pairs} çift")
+        except sqlite3.Error:
+            pass
+
+    run(work, "exhaustive_matcher", cancel, monitor=count_pairs, database_path=db, TwoViewGeometry__min_num_inliers=10,
+        FeatureMatching__type="ALIKED_LIGHTGLUE", FeatureMatching__use_gpu=0, FeatureMatching__num_threads=3)
+    progress(43, "Döndürülmüş karelerin eşleşmeleri kontrol ediliyor")
+    sift = work / "sift.db"
+    run(work, "feature_extractor", cancel, database_path=sift, image_path=images,
+        ImageReader__mask_path=work / "wide", ImageReader__single_camera=int(shared),
+        ImageReader__camera_model="SIMPLE_PINHOLE", ImageReader__default_focal_length_factor=.82,
+        SiftExtraction__peak_threshold=.004)
+    run(work, "exhaustive_matcher", cancel, database_path=sift, TwoViewGeometry__min_num_inliers=10)
+    add_rotated_matches(db, sift)
+    progress(46, "Kamera konumları ve bakış açıları hesaplanıyor")
+    return solve(work, images, db, cancel)
+
+
+def solve(work, images, db, cancel):
+    sparse = work / "sparse"
+    sparse.mkdir(exist_ok=True)
+    run(work, "mapper", cancel, database_path=db, image_path=images, output_path=sparse,
+        Mapper__min_model_size=3, Mapper__init_min_num_inliers=30, Mapper__abs_pose_min_num_inliers=9,
+        Mapper__min_num_matches=19, Mapper__init_min_tri_angle=8, Mapper__min_focal_length_ratio=.5,
+        Mapper__max_focal_length_ratio=1.6, Mapper__random_seed=7, Mapper__tri_ignore_two_view_tracks=0)
+    groups = []
+    for folder in sorted(sparse.iterdir()):
+        if not (folder / "images.bin").exists():
+            continue
+        run(work, "model_converter", cancel, input_path=folder, output_path=folder, output_type="TXT")
+        poses = read_poses(folder)
+        if len(poses) >= 3:
+            groups.append((folder, poses))
+    return sorted(groups, key=lambda item: -len(item[1]))
+
+
+def stereo(work, images, sparse, cancel, monitor, *, wide=False):
+    dense = work / (("wide-depth-" if wide else "dense-") + sparse.name)
+    dense.mkdir(exist_ok=True)
+    run(work, "image_undistorter", cancel, image_path=images, input_path=sparse,
+        output_path=dense, max_image_size=720 if wide else 1200)
+    config = dense / "stereo" / "patch-match.cfg"
+    config.write_text(config.read_text().replace("__auto__, 20", "__auto__, 7"))
+    run(work, "patch_match_stereo", cancel, monitor=lambda: monitor(dense / "stereo" / "depth_maps"),
+        workspace_path=dense, PatchMatchStereo__num_iterations=3,
+        PatchMatchStereo__window_radius=9 if wide else 5,
+        PatchMatchStereo__num_samples=8, PatchMatchStereo__cache_size=2, PatchMatchStereo__window_step=2)
+    return dense / "stereo" / "depth_maps"

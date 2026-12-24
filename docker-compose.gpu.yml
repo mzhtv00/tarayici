@@ -1,0 +1,21 @@
+services:
+  backend:
+    image: tarayici-backend:gpu
+    build:
+      dockerfile: Dockerfile.gpu
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      QT_QPA_PLATFORM: offscreen
+      OPENBLAS_NUM_THREADS: "2"
+    volumes:
+      - colmap-cache:/root/.cache/colmap
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+volumes:
+  colmap-cache:
