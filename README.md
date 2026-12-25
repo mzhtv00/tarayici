@@ -17,6 +17,12 @@ Windows'ta Ollama'yı aç. `ollama list` çıktısında `qwen3.5:4b` yoksa bir d
 
 **Belge tara → Metni tanı ve incele** ile başla. Otomatik mod dört yöndeki okumayı karşılaştırır. Kod yapısı veya çok sayıda düşük güvenli kelime görürse sayfayı yerel görsel modele iletir. El yazısı ve kod modunda model her sayfada kullanılır. Basılı metin modu yalnızca Tesseract kullanır.
 
+Sistem her sayfanın içeriğini sınıflandırır. Görsel model kullanıldığında yazı türünü de tahmin eder. Kod için Python, JavaScript, TypeScript, C, C++, C#, Java, Go, Rust, PHP, Ruby, SQL, Kotlin, Swift ve HTML tanıma kuralları vardır. Kısa veya ortak sözdizimli parçalar belirsiz kalabilir. Tree-sitter metni çalıştırmadan inceler. Satır uyarıları eksik parçalar veya sayfadaki dosya başlıklarından kaynaklanabilir.
+
+Şüpheli metinler ve kod için iki ek görüntü okuması karşılaştırılır. İki okuma da aynı tek karakter farkını gösterirse ve ilk okuma düşük güvenliyse görsel olarak benzer karakterler düzeltilebilir. Bu aşamada kodda doğrulanan adın başka bir yerde geçmesi gerekir.
+
+El yazısı kodda ayrıca yakın okuma yapılır. Tırnak içindeki ifadelerde en az üç farklı Türkçe sözcük tanınırsa Tesseract sözlüğü tek harf farkı olan adaylar önerir. Tek geçen mesaj sözcükleri ve tekrarlanan şüpheli adlar için iki görsel okuma aynı adayı seçerse düzeltme uygulanır. Bazı C++ üye fonksiyonlarının adları iki ayrı kırpımda aday gösterilmeden tekrar okunur. Sayfa sonunda aynı hizadaki iki komutun arasına tek başına kapanış işaretleri girmişse sistem fotoğrafta bu komutların altındaki bağımsız işaretleri sayar. En az iki yakın okuma komutların art arda olduğunu doğrularsa ve işaret sayısı tutarlıysa sıra düzeltilir. Bu adım en fazla bir fazla okunan kapanışı kaldırabilir. Sözdizimine bakarak parantez eklemez. İlk okuma satır sırasını karıştırabilir ve yakın okuma özgün adları yanlış yorumlayabilir. Kodu kullanmadan önce değişiklikleri fotoğrafla karşılaştır. İlk okumaya inceleme ekranından dönebilirsin. Oturum bağlantısı kaynak görsellere erişim sağlar.
+
 Sarı işaretler kontrol önerisidir. İşaretlenmemiş bölümlerde de eksik veya eklenmiş satırlar olabilir. Kaynak kodda operatörleri, değişkenleri ve parantezleri asıl sayfayla karşılaştır. **Metni düzelt** ile düzenleyip kaydet ve çıktıları indir. Sayfa eklendiğinde metin yeniden tanınacağı için düzeltmeleri tüm sayfaları ekledikten sonra yap.
 
 ## 3D obje taraması

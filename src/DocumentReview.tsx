@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { request, sessionPath } from './scans'
 
-type Page = { text: string; angle: number; kind: string; engine: string; uncertain: string[]; review: boolean; original?: string; warnings?: string[] }
+type Page = { text: string; angle: number; kind: string; engine: string; uncertain: string[]; review: boolean; original?: string; warnings?: string[]
+  language?: string; style?: string; disputed?: number[]; changes?: { line: number; before: string; after: string }[] }
 type Result = { token: string; pages: Page[] }
 
 export function DocumentReview({ id }: { id: string }) {
@@ -43,11 +44,23 @@ export function DocumentReview({ id }: { id: string }) {
     {result?.pages.map((page, i) => {
       const weak = new Set(page.uncertain)
       return <div key={i}>
-        <p>Sayfa {i+1} · {page.kind} · {page.engine} · {page.angle}° döndürüldü</p>
+        <p>Sayfa {i+1} · {page.kind}{page.language && ' · ' + page.language}{page.style && ' · ' + page.style} · {page.engine} · {page.angle}° döndürüldü</p>
+        <details>
+          <summary>Kaynak fotoğrafı göster</summary>
+          <a href={path + '/pages/' + (i+1)} target="_blank" rel="noreferrer">
+            <img loading="lazy" style={{width:'100%', maxHeight:'65vh', objectFit:'contain'}} src={path + '/pages/' + (i+1)} alt={'Orijinal sayfa ' + (i+1)}/>
+          </a>
+        </details>
+        {!!page.disputed?.length && <p>Okumalar farklı çıktı. İlk metin şu satırlarda korundu: {page.disputed.join(', ')}</p>}
+        {page.changes?.map(c => <p key={c.line}>Satır {c.line} · <del>{c.before}</del> → <ins>{c.after}</ins></p>)}
         {page.warnings?.map(message => <p role="alert" key={message}>{message}</p>)}
         {page.original && page.original !== page.text && <details>
           <summary>{page.engine === 'Ollama' ? 'Otomatik düzeltmeler uygulandı' : 'Metin düzenlendi'} · İlk okumayı göster</summary>
           <pre>{page.original}</pre>
+          <button className="filter" disabled={busy} onClick={() => {
+            setDraft(current => current.map((value, index) => index === i ? page.original! : value))
+            setEditing(true)
+          }}>Bu sayfanın ilk okumasını düzenle</button>
         </details>}
         {page.review && <p>Sarı işaretli kelimeleri ve kod işaretlerini kontrol et. Başka hatalar da olabilir.</p>}
         {editing ? <textarea aria-label={'Sayfa ' + (i+1)} spellCheck={false} disabled={busy} value={draft[i]}

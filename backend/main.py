@@ -519,7 +519,11 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             if corrections is None:
                 gray, words, info = reading.read_page(rectify(image), tesseract, language, mode)
             else:
-                info = dict(session["readings"][index-1], text=corrections[index-1],
+                prior = session["readings"][index-1]
+                value = corrections[index-1]
+                kind, language = reading.classify(value)
+                info = dict(text=value, kind=kind, language=language, angle=prior["angle"],
+                            original=prior.get("original", prior["text"]),
                             uncertain=[], review=False, engine="Düzenlendi")
                 gray, words = None, []
             readings.append(info)
@@ -620,6 +624,16 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
         raise HTTPException(504, "OCR timed out. Try reducing image size or processing fewer pages at once.") from exc
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
+
+
+@app.get("/api/sessions/{session_id}/pages/{number}")
+def source_page(session_id: str, number: int):
+    session = get_session(session_id)
+    with session["lock"]:
+        if session["kind"] != "document" or not 1 <= number <= len(session["files"]):
+            raise HTTPException(404, "Sayfa bulunamadı.")
+        return FileResponse(session["files"][number-1], media_type="image/jpeg",
+                            headers={"Cache-Control": "private, no-store"})
 
 
 class Review(BaseModel):
