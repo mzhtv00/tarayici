@@ -3,5 +3,7 @@ dist/
 .venv/
 __pycache__/
 backend/uploads/
+backend/models/birefnet-lite.onnx*
+backend/models/birefnet-512.onnx*
 .env
 .DS_Store

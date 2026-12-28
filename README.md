@@ -38,6 +38,14 @@ Sarı işaretler kontrol önerisidir. İşaretlenmemiş bölümlerde de eksik ve
 
 ## 3D obje taraması
 
+Canlı önizleme U²-Net ile çalışır. Kaydedilen her yeni fotoğrafı [BiRefNet Lite 512](backend/models/README.md) yerelde inceler. Renk geçişleriyle karşılaştırılan sınırlar, nesneye karışan gölgeleri azaltır. BiRefNet çekim ekranında sonuç vermediğinde sistem daha yakın bir kırpma deneyebilir. Model yalnızca nesne sınırlarını ayırır. Fotoğraflar bir yapay zekâ servisine gönderilmez, API anahtarı gerekmez. Önceki oturumlarda kaydedilen sınırlar otomatik değiştirilmez. Yeni sınırlarla taramak için fotoğrafları yeni oturuma yükle.
+
+İçi boş, dairesel kesitli nesnelerde **Dış sınır** moduna ağız ve iç tabanın birlikte göründüğü, tepeden hafif eğik bir fotoğraf ekle. Yazılım iki kenarın perspektif kaymasını ölçer. Üç farklı odak uzaklığı varsayımıyla sonuçlar tutarlıysa iç derinlik tahminini gösterir. Tek kareden gerçek milimetre ölçüsü doğrulanamaz. Girilen genişlik STL ölçeğini belirler. Karanlık gölgeler, baskılar ve merkezleri farklı daireler yanlış algılanabilir.
+
+**Tüm kareler** modunda dar girintiler için fotoğraflardaki çizgiler farklı açılardan elde edilen derinlik örnekleriyle karşılaştırılır. Eksik noktalarda iki ayrı boyutta görüntü parçaları eşleştirilir. Güven hesabı için en az bir doğrudan derinlik ölçümü gerekir. Kırmızı bölgeler kalırsa nesneyi sabit tutarak bu bölgeleri hem sağdan hem soldan, küçük açı farklarıyla ve yansımasız ışıkta tekrar çek.
+
+Yerel U²-Net, fotoğrafta nesne sınırlarını ve arka planın görüldüğü açıklıkları belirlemeye yardımcı olur. Elle düzeltilen sınırlar önceliklidir. **Tüm kareler** kamera konumları ve derinlik ölçümleri için COLMAP kullanır. Girintilerin derinliği birden fazla görüntüden doğrulanmalıdır. **Dış sınır** seçeneği kamera eşleşmesi başarısız olduğunda kullanılabilir. Uygun siluetlerin tamamını karşılaştırır. Dairesel kesit ve tutarlı yan profiller varsa bunları birleştirir, diğer durumlarda iki siluetin kesişimini alır. Bu yaklaşık dış modelde iç boşluklar kapalı görünebilir. Geometriyi hiçbir dil modeli üretmez.
+
 Küçük derinlik boşluklarında karşılıklı ölçümler ve yerel bir düzlem uyumu kullanılır. Tek başına tahmin edilen noktalar güvenli sayılmaz. Kırmızı alan yüzdesi modelin düşük güvenli yüzey payıdır, ölçülmüş geometrik hata oranı değildir. **Tekrar çekilecek bölge öner** ile geniş bir zayıf bölgeyi seçebilir veya modelde kendin bir noktaya dokunabilirsin. Referans fotoğrafındaki alanı hafifçe farklı bir açıdan çek.
 
 1. **3D obje tara** seçeneğinden oturumu başlat. Telefonla QR kodunu okut veya masaüstünde birden çok görsel seç. Obje fotoğraflarının uzun kenarı 1920 piksel ile sınırlanır. Toplu yüklemede en fazla üç dosya aynı anda gönderilir.
@@ -47,7 +55,7 @@ Küçük derinlik boşluklarında karşılıklı ölçümler ve yerel bir düzle
 5. Çekimi durdur. **3D önizleme → Tüm kareler** bölümünde fotoğraf sayısını taşıyan işlem düğmesine bas. Bu işlem için nesne sınırı bulunan en az dört kare gerekir. Birbirine yakın açılarla nesnenin çevresini birkaç farklı yükseklikten çek. Sabit ışık ve odak kullan. Parlama, aşırı bulanıklık ve boş yüzeyler eşleşmeyi zorlaştırır.
 6. İşlem ilerledikçe aşama ve fotoğraf çifti sayısı gösterilir. İşlem sırasında yeni fotoğraf eklemek veya sınır değiştirmek mevcut hesaplamayı durdurur. Yeni çekimleri bitirdikten sonra tekrar başlat. Sayfayı kapatsan da yerel sunucu çalıştığı sürece işlem devam eder.
 7. **Derinlik** işaretli fotoğraflarda nesne üzerinde geçerli stereo örnekler bulundu. **Yalnızca sınır** işaretli kareler, derinlikleri güvenilir olmadığı için dış şekli sınırlar. **Eşleşmedi** işaretli fotoğraflar modele katılmaz. İlk çekimde verilen uyarı ile son eşleştirme sonucu farklı olabilir.
-8. Modeli sürükleyerek döndür ve büyüteçle incele. Hatalı karede **Düzelt** düğmesini aç. **Ekle** veya **Sil** ile maskeyi değiştir. **Modele uygula** hazır modeli kayıtlı derinlikleri kullanarak yeniden oluşturur. **İlk sınıra dön** düzenlemeyi kaldırır. İçeriden silinen alan modelde delik açabilir.
+8. Modeli sürükleyerek döndür ve büyüteçle incele. Hatalı karede **Düzelt** düğmesini aç. **Ekle** veya **Sil** ile maskeyi değiştir. **Modele uygula** hazır stereo model için kamera konumlarını ve derinlikleri yeniden hesaplar. **İlk sınıra dön** düzenlemeyi kaldırır. İçeriden silinen alan modelde delik açabilir.
 9. **Model uzunluğu** alanına nesnenin uzun ekseninin gerçek ölçüsünü milimetre olarak gir. Başlangıç değeri 100 mm’dir. **STL indir** önizlemeyle aynı ölçekteki modeli verir.
 
 ### Ayrıntılı modelin çalışma koşulları
@@ -98,7 +106,7 @@ Yerel geliştirmede proje kök klasöründe tek terminalden başlatın:
 npm run dev
 ```
 
-Bu komut FastAPI ve Vite arayüzünü birlikte başlatır. İlk kurulumda `npm install` ve `python -m pip install -r backend/requirements.txt` komutlarını proje kökünde çalıştırın. OCR için Tesseract 5 ile `tur` ve `eng` dil verileri gerekir. Dockerfile bu paketleri kurar. Tarayıcıda terminalin verdiği **Local** adresini açın. `http://127.0.0.1:8000/api/health` yalnızca API sağlık kontrolüdür.
+Bu komut FastAPI ve Vite arayüzünü birlikte başlatır. İlk kurulumda proje kökünde `npm install` ve `python -m pip install -r backend/requirements.txt` komutlarını çalıştırın. Docker dışında BiRefNet Lite için Python 3.11 veya üstüyle bir kez `python backend/install_segmenter.py` çalıştırın. Docker imajı oluşturulurken bu adım otomatik yapılır. OCR için Tesseract 5 ile `tur` ve `eng` dil verileri gerekir. Tarayıcıda terminalin verdiği **Local** adresini açın. `http://127.0.0.1:8000/api/health` yanıtındaki `segmenter` alanı etkin nesne algılayıcısını gösterir.
 
 QR, geliştirme modunda bilgisayarın Wi-Fi/Ethernet IP adresini kullanır; telefon ve bilgisayar aynı ağa bağlı olmalı. Canlı kamera tarayıcı izni için HTTPS istediğinden, `http://192.168...` ile telefon sayfası açılsa bile kamera engellenebilir. HTTPS tüneli/alan adı kullanıyorsanız Vite portunu sabitleyip başlamadan önce PowerShell'de ayarlayın: `$env:SCAN_PORT='5173'; $env:SCAN_PUBLIC_URL='https://alan-adiniz'; npm run dev`. QR bu HTTPS adresini kullanır. Üretimde HTTPS reverse proxy arkasında çalıştırın.
 

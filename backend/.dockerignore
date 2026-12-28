@@ -1,3 +1,5 @@
 uploads/
+models/birefnet-lite.onnx
+models/*.part
 .venv/
 __pycache__/

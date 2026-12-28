@@ -13,15 +13,17 @@ from scipy.spatial.transform import Rotation
 from skimage.measure import marching_cubes
 
 if __package__:
+    from . import patches
     from .photogrammetry import image_mask
 else:
+    import patches
     from photogrammetry import image_mask
 
 
 def refine_mask(photo, view):
     h, w = photo.shape[:2]
     base = image_mask(view, w, h)
-    if view.get("corrected") or not base.any():
+    if view.get("corrected") or view.get("segmenter") == "birefnet" or not base.any():
         return base
     inside = cv2.distanceTransform(base, cv2.DIST_L2, 5)
     outside = cv2.distanceTransform(255 - base, cv2.DIST_L2, 5)
@@ -36,6 +38,8 @@ def refine_mask(photo, view):
     if not loops:
         return base
     mask = cv2.drawContours(np.zeros_like(base), [max(loops, key=cv2.contourArea)], -1, 255, -1)
+    for hole in view.get("holes", []):
+        cv2.fillPoly(mask, [np.rint(np.asarray(hole) * [w, h]).astype(np.int32)], 0)
     return mask if cv2.countNonZero(mask & base) > .57 * cv2.countNonZero(mask | base) else base
 
 
@@ -403,7 +407,7 @@ def sample_depth(depth, x, y, visible):
     return plane_fallback(depth, x, y, visible, measured), direct
 
 
-def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
+def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel, gray_frames=None):
     """Regularize uncertain regions and restore relief from independent depth observations."""
     from scipy.sparse import csr_matrix
 
@@ -421,7 +425,7 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
     base = smooth(vertices, 64)
     normal = smooth(normals.astype(float), 18)
     normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
-    offsets, weights, ridges, direct_hits = [], [], [], []
+    offsets, weights, ridges, direct_hits, relief, seams = [], [], [], [], [], []
     for cam in cameras:
         if cancel.is_set():
             raise InterruptedError
@@ -443,12 +447,37 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
         direct_hits.append(valid & direct)
         weights.append(np.where(valid, cosine**2 * np.where(direct, 1., .65), 0.).astype(np.float32))
         # Image lines can reinforce a measured valley but never set its depth.
-        gray = cv2.cvtColor(photos[cam.number], cv2.COLOR_BGR2GRAY)
+        gray = (gray_frames[cam.number] if gray_frames is not None else
+                cv2.cvtColor(photos[cam.number], cv2.COLOR_BGR2GRAY))
         gray = cv2.resize(gray, (w, h))
         response = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT,
                                     cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
         ridges.append(np.minimum(response[y, x].astype(np.float32) / 12, 1.))
+        # A narrow valley has brighter banks on *both* sides. A paint
+        # boundary or the side of a sticker usually has only one.
+        lum = cv2.GaussianBlur(np.float32(gray), (5, 5), 1.)
+        center = lum[y, x]
+        signal = np.zeros_like(center)
+        for dx, dy in ((4, 0), (0, 4), (3, 3), (3, -3), (7, 0), (0, 7)):
+            left = lum[(y-dy).clip(0,h-1), (x-dx).clip(0,w-1)]
+            right = lum[(y+dy).clip(0,h-1), (x+dx).clip(0,w-1)]
+            contrast = (np.minimum(left, right)-center)/(center+12)
+            signal = np.maximum(signal, contrast)
+        seams.append(np.where(visible & (cosine > .55), np.clip((signal-.045)*8, 0., 1.), 0.))
+        # Compare direct depths to a local surface in each camera, before
+        # voxel filtering erases narrow recesses. Never carve from ink alone.
+        def blur(a):
+            return cv2.GaussianBlur(a, (0, 0), max(2., max(h, w)*.007))
+        coverage = blur(np.float32(depth > 0))
+        local = blur(depth) / np.maximum(coverage, 1e-6)
+        valley = (depth[y, x] - local[y, x]) * cosine
+        relief.append(np.where(valid & direct & (coverage[y, x] > .65)
+                               & (valley > .001) & (valley < .018), valley, 0.))
     observations, confidence = np.array(offsets), np.array(weights)
+    if gray_frames is not None:
+        active = [c for c in cameras if c.number in depths]
+        patches.recover(base, normal, active, depths, gray_frames, observations, confidence, cancel)
+        patches.recover(base, normal, active, depths, gray_frames, observations, confidence, cancel, spacing=.011)
     def average(values, weight):
         return (values * weight).sum(0) / np.maximum(weight.sum(0), 1e-6)
 
@@ -473,14 +502,28 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
     fine = smooth(shift * trust, 6) * np.clip(density * 1.7, 0., 1.)
     valley = np.minimum(fine - smooth(fine, 18), 0.)
     detail = fine + valley * np.clip(smooth(lines, 3) * 2, 0., 1.)
+    grooves = np.array(relief)
+    supported = (grooves > 0) & (weights > .15) & (np.array(ridges) > .25)
+    observed = average(grooves, supported * weights)
+    reliable = (supported & (abs(grooves-observed) < .003)).sum(0) >= 2
+    detail = np.where(reliable, np.minimum(detail, smooth(fine, 12)-observed), detail)
     # Limit displacement across abrupt visibility changes and keep thin parts.
     original = np.sum((vertices - base) * normal, axis=1)
     residual = smooth(original, 12)
     offset = detail + residual * (1 - smooth(trust, 6)) * .16
-    return smooth(base + normal * np.clip(offset, -.018, .018)[:, None], 4), density
+    surface = smooth(base + normal * np.clip(offset, -.018, .018)[:, None], 4)
+    # Preserve sub-voxel grooves only when the projected lines coincide in
+    # at least three calibrated photos and nearby depth observations agree.
+    score = np.array(seams)
+    seen = (score > .25).sum(0)
+    agreement = np.clip((seen-2)/3, 0., 1.) * score.max(0)
+    depression = np.maximum(smooth(shift, 26)-shift, 0.)
+    evidence = np.maximum(depression, np.where(reliable, observed, 0.))
+    amount = np.minimum(.008, evidence)*agreement*trust
+    return surface - normal * smooth(amount, 1)[:, None], density
 
 
-def volume(cameras, masks, corrected, points, progress, cancel, photos, resolution=232):
+def volume(cameras, masks, corrected, points, progress, cancel, photos, resolution=232, gray_frames=None):
     lo, hi = points.min(0) - .095, points.max(0) + .095
     resolution = min(resolution, int((8_500_000 / np.prod(hi - lo))**(1/3)))
     shape = np.ceil((hi - lo) * resolution).astype(int)
@@ -597,7 +640,7 @@ def volume(cameras, masks, corrected, points, progress, cancel, photos, resoluti
     surface = np.pad(field, 1, constant_values=-.015)
     vertices, faces, normals, _ = marching_cubes(surface, level=0., allow_degenerate=False)
     progress(98, "Yüzey gürültüsü azaltılıyor ve ince ayrıntılar doğrulanıyor")
-    vertices, quality = refine_surface((vertices - 1) / resolution + lo, faces, normals, cameras, depths, photos, cancel)
+    vertices, quality = refine_surface((vertices - 1) / resolution + lo, faces, normals, cameras, depths, photos, cancel, gray_frames)
     if plane is not None:
         normal = np.array([-plane[0], -plane[1], 1.])
         rot, _ = Rotation.align_vectors([[0., 0., 1.]], [normal])

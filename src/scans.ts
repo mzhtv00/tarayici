@@ -10,6 +10,7 @@ export type Session = {
   selection?: { top: number; side: number; front: number | null; rotations: number[]; length_mm: number; automatic?: boolean }
 }
 export type Detection = {
+  segmenter?: 'birefnet'
   state: 'ok' | 'empty' | 'small' | 'clipped' | 'blur' | 'duplicate'
   outline?: [number, number][]
   holes?: [number, number][][]
@@ -72,7 +73,7 @@ export async function capture(id: string, photo: Blob, sector = 'upload', automa
   form.append('file', photo, photo instanceof File ? photo.name : 'capture.jpg')
   form.append('sector', sector)
   form.append('automatic', String(automatic))
-  const response = await request(sessionPath(id) + '/captures', { method: 'POST', body: form }, 30000)
+  const response = await request(sessionPath(id) + '/captures', { method: 'POST', body: form }, 90000)
   return await response.json() as Session & { view?: Detection }
 }
 

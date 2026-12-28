@@ -30,11 +30,12 @@ from reportlab.pdfgen import canvas
 
 if __package__:
     from .scanpage import monochrome, portrait_scan, rectify, paper_outline, warp_page, portrait_turns
-    from . import objects, reconstruction, retake, reading
+    from . import objects, reconstruction, retake, reading, ai_shape
     from .mesh import build_stl, rescale_stl
 else:
     from scanpage import monochrome, portrait_scan, rectify, paper_outline, warp_page, portrait_turns
     import objects
+    import ai_shape
     import reconstruction
     import retake
     import reading
@@ -81,7 +82,8 @@ def public_session(session: dict) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "objectDetection": True, "phoneOrigin": os.getenv("SCAN_PUBLIC_URL", "")}
+    return {"ok": True, "objectDetection": True, "phoneOrigin": os.getenv("SCAN_PUBLIC_URL", ""),
+            "segmenter": "birefnet-lite-512" if objects.segmenter.available() else "u2netp"}
 
 
 @app.get("/")
@@ -199,7 +201,7 @@ def visible_view(record: dict) -> dict:
 @app.post("/api/sessions/{session_id}/preview")
 def preview(session_id: str, file: UploadFile = File(...)):
     session = object_session(session_id)
-    result = objects.analyze(decode_upload(file, 512 * 1024, 432))
+    result = objects.analyze(decode_upload(file, 512 * 1024, 432), detailed=False)
     with session["lock"]:
         return visible_view(objects.classify(result, session["views"]))
 
@@ -410,6 +412,51 @@ def patch_region(session_id: str, token: str, file: UploadFile = File(...)):
     finally:
         with session["lock"]:
             target["busy"] = False
+
+
+@app.get("/api/sessions/{session_id}/ai-model")
+@app.post("/api/sessions/{session_id}/ai-model")
+def ai_model(session_id: str, request: Request, key: str):
+    session = object_session(session_id)
+    with session["lock"]:
+        if key != reconstruction.version(session["views"]):
+            raise HTTPException(409, "Çekimler değişti. Güncel kareleri bekle.")
+        folder = session["folder"]
+        meta = folder / f"outline-v5-{key}.json"
+        if meta.is_file() and meta.with_suffix(".stl").is_file():
+            return json.loads(meta.read_text(encoding="utf8"))
+        if request.method == "GET":
+            return None
+        views = [visible_view(v) for v in session["views"]]
+        if not reconstruction.gpu.acquire(blocking=False):
+            raise HTTPException(409, "Başka bir model işleniyor. Tamamlanınca tekrar dene.")
+    try:
+        data, info = ai_shape.build(views, session["files"][:len(views)])
+        with session["lock"]:
+            if key != reconstruction.version(session["views"]):
+                raise HTTPException(409, "Kareler değişti. Modeli yeniden oluştur.")
+            (folder / f"outline-v5-{key}.stl").write_bytes(data)
+            temp = meta.with_suffix(".tmp")
+            temp.write_text(json.dumps(info), encoding="utf8")
+            temp.replace(meta)
+            return info
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    finally:
+        reconstruction.gpu.release()
+
+
+@app.get("/api/sessions/{session_id}/ai-model/stl")
+def ai_download(session_id: str, key: str, length_mm: float = 100):
+    session = object_session(session_id)
+    with session["lock"]:
+        if key != reconstruction.version(session["views"]) or not 0 < length_mm <= 5000:
+            raise HTTPException(409, "Model sürümünü ve boyutu kontrol et.")
+        path = session["folder"] / f"outline-v5-{key}.stl"
+        if not path.is_file() or not path.with_suffix(".json").is_file():
+            raise HTTPException(404, "Önce dış sınır modelini oluştur.")
+        return Response(rescale_stl(path.read_bytes(), length_mm), media_type="model/stl",
+                        headers={"Content-Disposition": f'attachment; filename="obje-{session_id[:8]}-dis-sinir.stl"'})
 
 
 @app.post("/api/sessions/{session_id}/reconstruction")

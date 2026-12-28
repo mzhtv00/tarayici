@@ -65,9 +65,11 @@ def status(session):
     return {"state": "idle", "key": key, "percent": 0, "message": ""}
 
 
-def depth_cache(folder, files):
-    # Images are immutable and appended in this order. Edits only change masks.
-    return folder / f"depth-v2-{len(files)}.npz"
+def depth_cache(folder, files, views=None):
+    # COLMAP uses masks during feature extraction. Corrections invalidate poses too.
+    revision = sum(v.get("revision", 0) for v in views or [])
+    suffix = f"-r{revision}" if revision else ""
+    return folder / f"depth-v2-{len(files)}{suffix}.npz"
 
 
 def merge_depths(fine, coarse):
@@ -150,12 +152,12 @@ def capture_depth(folder, files, views, cache, progress, cancel):
 
 
 def reconstruct(folder, files, views, key, progress, cancel):
-    cache = depth_cache(folder, files)
+    cache = depth_cache(folder, files, views)
     if not cache.is_file():
         capture_depth(folder, files, views, cache, progress, cancel)
     progress(82, "Nesne sınırları ve yüzeyler hizalanıyor")
     groups = load_measurements(cache)
-    photos, masks = {}, {}
+    photos, masks, gray_frames = {}, {}, {}
     for path, view in zip(files, views):
         if cancel.is_set():
             raise InterruptedError
@@ -166,10 +168,12 @@ def reconstruct(folder, files, views, key, progress, cancel):
         h, w = photo.shape[:2]
         size = tuple(max(1, round(n * 576 / max(h, w))) for n in (w, h))
         photos[i] = cv2.resize(photo, size, interpolation=cv2.INTER_AREA)
+        gray_frames[i] = cv2.cvtColor(photo, cv2.COLOR_BGR2GRAY)
         masks[i] = fusion.refine_mask(photos[i], view)
     cams, points = fusion.register(groups, masks, photos)
     corrected = {v["number"] for v in views if v.get("corrected")}
-    vertices, faces, samples, quality, poses = fusion.volume(cams, masks, corrected, points, progress, cancel, photos)
+    vertices, faces, samples, quality, poses = fusion.volume(cams, masks, corrected, points, progress, cancel, photos,
+                                                             gray_frames=gray_frames)
     used = {c.number for c in cams}
     report = {
         "state": "ready", "key": key, "percent": 100, "message": "Model hazır",
