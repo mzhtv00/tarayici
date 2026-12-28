@@ -247,7 +247,7 @@ export function CapturePage() {
       <a className="brand" href="/"><span className="brand-mark"><ScanLine size={17}/></span> tarayıcı<span className="brand-period">.</span></a>
       <span>{isObject ? '3D OBJE TARAMA' : 'BELGE TARAMA'}</span>
     </header>
-    <div className="camera-stage">
+    {window.isSecureContext && <div className="camera-stage">
       {stream ? <>
         <div className="viewfinder" style={aspect ? { aspectRatio: aspect, width: 'min(100%, ' + 54 * aspect + 'dvh)' } : { width: '100%' }}>
           <video ref={video} playsInline autoPlay muted onLoadedMetadata={e => {
@@ -263,7 +263,7 @@ export function CapturePage() {
         {isObject && !target && <span className="live-guide">{offline ? 'Önizleme gecikti. Tekrar bağlanılıyor…' :
           detection ? states[detection.state] : 'Obje aranıyor…'}</span>}
       </> : <div className="camera-empty"><Camera size={36}/><span>{opening ? 'Kamera açılıyor…' : 'Telefon kamerası'}</span></div>}
-    </div>
+    </div>}
     <div className="capture-info">
       {session && <div className="live"><i/>{isObject ? session.usable + ' kullanılabilir · ' + session.captures + ' fotoğraf' : session.captures + ' sayfa'}
         {pending > 0 && ' · ' + pending + ' gönderiliyor'}</div>}
@@ -271,6 +271,7 @@ export function CapturePage() {
       <b role="status">{message}</b>
       <div className="camera-controls">
         {connectionFailed ? <button className="primary" onClick={() => retry(n => n+1)}>Yeniden bağlan</button>
+          : !window.isSecureContext ? <small>Canlı önizleme için HTTPS gerekir. Aşağıdan fotoğraf çekebilir veya yükleyebilirsin.</small>
           : !stream ? <button className="primary" disabled={!session || opening} onClick={() => start(facing)}><Camera size={18}/> {isObject && !target && facing === 'environment' ? 'Taramayı başlat' : 'Kamerayı aç'}</button>
           : <>
             <button className="shutter" aria-label="Fotoğraf çek" disabled={!aspect || target?.busy || pending >= (isObject && !target ? 2 : 1)} onClick={() => shoot(false)}><span/></button>

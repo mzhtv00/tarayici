@@ -16,6 +16,29 @@ def project(p, points):
     return x[..., :2] / np.maximum(x[..., 2:], 1e-8)
 
 
+def suggest_face(vertices, faces, quality):
+    """Choose an area-weighted center of a weak patch, independent of mesh density."""
+    tri = vertices[faces]
+    cross = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    area = np.linalg.norm(cross, axis=1)
+    scores = np.rint(quality[faces].mean(1) * 255)
+    ids = np.flatnonzero((scores < 90) & (area > 1e-12))
+    if not len(ids):
+        raise ValueError("Düşük güvenli bölge kalmadı.")
+    centers = tri[ids].mean(1)
+    # Separate opposing sides of thin objects even when they share a cell.
+    normal = unit(cross[ids])
+    axis = abs(normal).argmax(1)
+    side = axis * 2 + (normal[np.arange(len(ids)), axis] > 0)
+    cells = np.column_stack((np.floor(centers / RADIUS), side))
+    _, group = np.unique(cells, axis=0, return_inverse=True)
+    group = group.ravel()
+    weights = area[ids] * (1 - scores[ids] / 255)
+    patch = group == np.bincount(group, weights).argmax()
+    center = np.average(centers[patch], axis=0, weights=weights[patch])
+    return int(ids[patch][np.linalg.norm(centers[patch] - center, axis=1).argmin()])
+
+
 def references(archive, vertices, faces, face):
     tri = vertices[faces]
     normals = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])

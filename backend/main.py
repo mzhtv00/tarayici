@@ -81,7 +81,7 @@ def public_session(session: dict) -> dict:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "objectDetection": True}
+    return {"ok": True, "objectDetection": True, "phoneOrigin": os.getenv("SCAN_PUBLIC_URL", "")}
 
 
 @app.get("/")
@@ -345,15 +345,17 @@ def quality_map(session_id: str, key: str, generation: int):
 
 
 @app.post("/api/sessions/{session_id}/reconstruction/target")
-def select_region(session_id: str, key: str, generation: int, face: int):
+def select_region(session_id: str, key: str, generation: int, face: int | None = None):
     session = object_session(session_id)
     with session["lock"]:
         path = ready_model(session, key, generation)
         with np.load(path.with_suffix(".npz")) as mesh, np.load(path.parent / f"references-{key}.npz") as archive:
             vertices, faces = mesh["vertices"], mesh["faces"]
-            if not 0 <= face < len(faces):
-                raise HTTPException(422, "Yüzey seçimi geçersiz.")
             try:
+                if face is None:
+                    face = retake.suggest_face(vertices, faces, mesh["quality"])
+                if not 0 <= face < len(faces):
+                    raise HTTPException(422, "Yüzey seçimi geçersiz.")
                 refs, _, _ = retake.references(archive, vertices, faces, face)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc

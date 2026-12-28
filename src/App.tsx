@@ -23,6 +23,14 @@ function App() {
   const [files, setFiles] = useState<File[]>([])
   const [uploaded, setUploaded] = useState(0)
   const [apiOnline, setApiOnline] = useState<boolean | null>(null)
+  const [phoneOrigin, setPhoneOrigin] = useState('')
+  useEffect(() => {
+    request(API + '/health').then(r => r.json()).then(({ phoneOrigin }) => {
+      if (!phoneOrigin) return
+      const url = new URL(phoneOrigin)
+      if (['http:', 'https:'].includes(url.protocol)) setPhoneOrigin(url.origin)
+    }).catch(() => { /* The connection monitor handles API errors. */ })
+  }, [])
   const id = session?.id
 
   useEffect(() => {
@@ -100,10 +108,11 @@ function App() {
     setBusy(false)
   }
 
-  const origin = window.location.protocol === 'https:' ? window.location.origin
-    : import.meta.env.VITE_PUBLIC_APP_URL || window.location.origin
+  const loopback = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]']
+  const origin = !loopback.includes(location.hostname) ? location.origin
+    : import.meta.env.VITE_PUBLIC_APP_URL || phoneOrigin || location.origin
   const phoneUrl = session ? origin + '/capture/' + session.id : ''
-  const localOnly = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(new URL(origin, location.href).hostname)
+  const localOnly = loopback.includes(new URL(origin, location.href).hostname)
 
   return <main className="shell">
     <header className="topbar">
@@ -141,12 +150,13 @@ function App() {
           {session && localOnly ? <>
             <QrCode size={38} aria-hidden="true"/>
             <b className="qr-title">Bu adres yalnızca bu cihazda çalışır</b>
-            <p className="qr-sub">Telefon için uygulamayı bilgisayarda HTTPS bağlantısından aç. QR kod burada görünecek.</p>
+            <p className="qr-sub">QR kod için bu sayfayı bilgisayarın Wi-Fi IP adresiyle veya HTTPS bağlantısıyla aç.</p>
             <a className="session-code" href={'/capture/' + session.id} target="_blank" rel="noreferrer">Bu cihazda kamerayı aç ↗</a>
           </> : session ? <>
             <div className="qr-wrap"><QRCodeSVG value={phoneUrl} size={168} level="M" marginSize={4}/></div>
             <b className="qr-title">Kameranı bağla</b>
-            <span className="qr-sub">{phoneUrl.startsWith('https:') ? 'Telefon kameranla okut' : 'Yerel ağ · canlı kamera için HTTPS gerekir'}</span>
+            <p className="qr-sub">{phoneUrl.startsWith('https:') ? 'Telefon kameranla okut' : 'Aynı Wi-Fi ağına bağlanıp kodu okut. Fotoğraf çekebilir veya yükleyebilirsin. Canlı tarama için HTTPS gerekir.'}</p>
+            <span className="qr-sub">{origin}</span>
             <a className="session-code" href={'/capture/' + session.id} target="_blank" rel="noreferrer">Bu cihazda kamerayı aç ↗</a>
           </> : <>
             <div className="qr-placeholder"><QrCode size={42} strokeWidth={1.2}/></div>

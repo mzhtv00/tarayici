@@ -152,6 +152,10 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
     {ready && <>
       <div className="region-bar">
         <label><input type="checkbox" checked={visible} onChange={e => setVisible(e.target.checked)}/> Zayıf bölgeleri göster</label>
+        {!target && job.weak > 0 && <button className="filter" disabled={busy} onClick={() => {
+          setVisible(true)
+          void change(() => request(path + '/target' + query, { method: 'POST' }))
+        }}>Tekrar çekilecek bölge öner</button>}
         {!!job.generation && <span>+{job.generation} bölge çekimi · Son çekimde {job.updated} nokta doğrulandı</span>}
       </div>
       {target && <>

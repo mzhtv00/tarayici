@@ -38,6 +38,8 @@ Sarı işaretler kontrol önerisidir. İşaretlenmemiş bölümlerde de eksik ve
 
 ## 3D obje taraması
 
+Küçük derinlik boşluklarında karşılıklı ölçümler ve yerel bir düzlem uyumu kullanılır. Tek başına tahmin edilen noktalar güvenli sayılmaz. Kırmızı alan yüzdesi modelin düşük güvenli yüzey payıdır, ölçülmüş geometrik hata oranı değildir. **Tekrar çekilecek bölge öner** ile geniş bir zayıf bölgeyi seçebilir veya modelde kendin bir noktaya dokunabilirsin. Referans fotoğrafındaki alanı hafifçe farklı bir açıdan çek.
+
 1. **3D obje tara** seçeneğinden oturumu başlat. Telefonla QR kodunu okut veya masaüstünde birden çok görsel seç. Obje fotoğraflarının uzun kenarı 1920 piksel ile sınırlanır. Toplu yüklemede en fazla üç dosya aynı anda gönderilir.
 2. Tek bir nesneyi düz ve kontrastlı bir zemine yerleştir. **Taramayı başlat** ile arka kamera açılır. Sunucu 432 piksele kadar küçük önizlemelerde önce OpenCV ile kontrastı değerlendirir, gerektiğinde [U²-Net küçük modelini](backend/models/README.md) yerel olarak çalıştırır. Önizlemeler kaydedilmez.
 3. Önden başla. Yandan ve üstten de göster. Her açıda telefonu kısa süre sabit tut. Sistem uygun kareleri otomatik kaydeder. **Durdur** ile otomatik çekimi duraklatıp elle çekebilir veya **Modeli aç ve düzelt** bağlantısıyla aynı telefondan modele geçebilirsin. **Kontrol et** filtresi elle çekilen veya yüklenen sorunlu kareleri gösterir.
@@ -77,6 +79,8 @@ Yüzey ayrıntısı için aynı bölgenin birden fazla açıdan görünmesi gere
 Obje oturumunu tekrar açmak için masaüstündeki adresi `#` sonrasındaki kimlikle birlikte sakla. Dosyalar, algılama sonuçları ve son STL seçimleri `backend/uploads` altında saklanır. Oturum bağlantısı fotoğraflara erişim sağlar.
 
 ## Çalıştırma
+
+Telefon ve bilgisayar aynı Wi-Fi ağındayken `npm run docker:gpu` veya Windows başlatıcısı bilgisayarın özel ağ adresini QR kod için otomatik seçer. Ağ değişirse başlatıcıyı tekrar çalıştır. Doğrudan Docker Compose kullanıyorsan bilgisayarda uygulamayı Wi-Fi IP adresiyle aç veya `SCAN_PUBLIC_URL` ortam değişkenini ayarla. HTTP üzerinden telefonun fotoğraf çekme ve yükleme seçenekleri çalışır. Tarayıcı içinde canlı kamera için HTTPS gerekir. Misafir ağlarında cihazlar arası bağlantı engellenebilir.
 
 Windows’ta Docker imajları önceden oluşturulduysa proje dizininde PowerShell ile `.\sunum.ps1` çalıştır. Bu komut yerel GPU sürümünü yeniden derlemeden başlatır ve API, OCR modeli ve ekran kartını kontrol eder. Önceden oluşturulmuş CPU imajları için `.\sunum.ps1 -Cpu` kullan. Kod değişikliklerinden sonra önce ilgili Docker imajlarını yeniden oluştur. Bilgisayarda http://localhost:8080 üzerinden dosya yükleyebilirsin. Telefonla canlı çekim için bilgisayarda HTTPS adresini aç.
 

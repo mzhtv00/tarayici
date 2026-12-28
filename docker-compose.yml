@@ -3,6 +3,7 @@ services:
     build: ./backend
     environment:
       OCR_OLLAMA_URL: http://host.docker.internal:11434
+      SCAN_PUBLIC_URL: ${SCAN_PUBLIC_URL:-}
       OCR_MODEL: ${OCR_MODEL:-qwen3.5:4b}
     volumes: ["scan-data:/app/uploads"]
     restart: unless-stopped

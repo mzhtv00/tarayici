@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { networkInterfaces } from 'node:os'
+import { lanAddress } from './network.mjs'
 import net from 'node:net'
 import path from 'node:path'
 
@@ -9,12 +9,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const backend = path.join(root, 'backend')
 const viteBin = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js')
 const healthUrl = 'http://127.0.0.1:8000/api/health'
-const preferredInterface = name => /wi-?fi|wireless|wlan/i.test(name) ? 0 : /ethernet/i.test(name) ? 1 : /vmware|virtual|hyper-v|wsl|vpn|loopback/i.test(name) ? 3 : 2
-const candidates = Object.entries(networkInterfaces()).flatMap(([name, addresses]) => (addresses ?? [])
-  .filter(entry => entry.family === 'IPv4' && !entry.internal && !entry.address.startsWith('169.254.'))
-  .map(entry => ({ address: entry.address, rank: preferredInterface(name) })))
-  .sort((a, b) => a.rank - b.rank)
-const lanAddress = candidates[0]?.address
 
 async function availablePort(port) {
   return new Promise(resolve => {

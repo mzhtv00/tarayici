@@ -330,6 +330,79 @@ def support_plane(cameras, depths):
     return None
 
 
+def plane_fallback(depth, x, y, visible, measured):
+    """Recover gaps missed by the radial search, without reusing interpolated samples."""
+    h, w = depth.shape
+    # A 5x5 grid bounds the cost even on high resolution images.
+    dy, dx = np.mgrid[-2:3, -2:3].reshape(2, -1)
+    scale = max(h, w)
+    steps = {1, 2, max(3, round(scale / 300)), max(4, round(scale / 150)), max(5, round(scale / 90))}
+    for step in sorted(steps):
+        ids = np.flatnonzero(visible & (measured == 0))
+        if not ids.size:
+            break
+        a, b = x[ids, None] + dx * step, y[ids, None] + dy * step
+        z = depth[b.clip(0, h-1), a.clip(0, w-1)]
+        valid = (a >= 0) & (a < w) & (b >= 0) & (b < h) & (z > 0) & np.isfinite(z)
+        # Interpolation only: require samples surrounding the center in 2D.
+        keep = valid.sum(1) >= 8
+        for i, j in ((1,0), (0,1), (1,1), (1,-1)):
+            side = dx*i + dy*j
+            keep &= valid[:, side < 0].any(1) & valid[:, side > 0].any(1)
+        if not keep.any():
+            continue
+        valid, z = valid[keep], z[keep]
+        # Reject edges and inconsistent measurements before using the fit.
+        design = np.column_stack((dx, dy, np.ones_like(dx))).astype(float)
+        weights = valid.astype(float)
+        inv = np.divide(1., z, where=valid, out=np.zeros_like(z))
+        gram = (weights @ (design[:,:,None]*design[:,None,:]).reshape(-1,9)).reshape(-1,3,3)
+        coeff = np.linalg.solve(gram, (inv @ design)[...,None])[...,0]
+        center = 1 / np.maximum(coeff[:,2], 1e-9)
+        residual = np.abs(inv - coeff @ design.T) * center[:,None]**2
+        span = np.where(valid,z,0).max(1) - np.where(valid,z,np.inf).min(1)
+        accept = (span < .025*center) & ((residual*weights).max(1) <= .003)
+        measured[ids[keep][accept]] = center[accept]
+    return measured
+
+
+def sample_depth(depth, x, y, visible):
+    """Interpolate small stereo holes only between agreeing, opposing samples."""
+    measured = depth[y, x].copy()
+    direct = measured > 0
+    missing = np.flatnonzero(visible & ~direct)
+    if not missing.size:
+        return measured, direct
+    h, w = depth.shape
+    radius = int(np.clip(round(max(h, w) * .01), 3, 12))
+    u, v = x[missing], y[missing]
+    estimates = []
+    # Inverse depth is affine on a plane in a pinhole camera. Search both
+    # sides of the hole; never extrapolate from a single edge or another fill.
+    for dx, dy in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        steps = np.arange(1, 1 + round(radius / math.hypot(dx, dy)))
+        def first(sign):
+            a = u[:, None] + sign * dx * steps
+            b = v[:, None] + sign * dy * steps
+            inside = (a >= 0) & (a < w) & (b >= 0) & (b < h)
+            samples = depth[b.clip(0, h-1), a.clip(0, w-1)]
+            good = inside & (samples > 0) & np.isfinite(samples)
+            idx = good.argmax(axis=1)
+            values = samples[np.arange(len(u)), idx]
+            return np.where(good.any(1), values, 0.), steps[idx]
+        left, a = first(-1)
+        right, b = first(1)
+        valid = (left > 0) & (right > 0) & (abs(left-right) <= .012 * np.minimum(left, right))
+        center = (a+b) * left * right / np.maximum(b*right + a*left, 1e-9)
+        estimates.append(np.where(valid, center, 0.))
+    values = np.array(estimates)
+    count = (values > 0).sum(0)
+    spread = values.max(0) - np.where(values > 0, values, np.inf).min(0)
+    keep = (count >= 2) & (spread <= .004)
+    measured[missing[keep]] = values[:, keep].sum(0) / count[keep]
+    return plane_fallback(depth, x, y, visible, measured), direct
+
+
 def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
     """Regularize uncertain regions and restore relief from independent depth observations."""
     from scipy.sparse import csr_matrix
@@ -348,7 +421,7 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
     base = smooth(vertices, 64)
     normal = smooth(normals.astype(float), 18)
     normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-9)
-    offsets, weights, ridges = [], [], []
+    offsets, weights, ridges, direct_hits = [], [], [], []
     for cam in cameras:
         if cancel.is_set():
             raise InterruptedError
@@ -363,11 +436,12 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
         x, y = np.int32(uv * [w, h]).T
         visible = (cosine > .38) & (x >= 0) & (x < w) & (y >= 0) & (y < h)
         x, y = x.clip(0, w-1), y.clip(0, h-1)
-        measured = depth[y, x]
+        measured, direct = sample_depth(depth, x, y, visible)
         delta = (xyz[:, 2] - measured) * cosine
         valid = visible & (measured > 0) & (abs(delta) < .036)
         offsets.append(np.where(valid, delta, 0.).astype(np.float32))
-        weights.append(np.where(valid, cosine**2, 0.).astype(np.float32))
+        direct_hits.append(valid & direct)
+        weights.append(np.where(valid, cosine**2 * np.where(direct, 1., .65), 0.).astype(np.float32))
         # Image lines can reinforce a measured valley but never set its depth.
         gray = cv2.cvtColor(photos[cam.number], cv2.COLOR_BGR2GRAY)
         gray = cv2.resize(gray, (w, h))
@@ -379,12 +453,20 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel):
         return (values * weight).sum(0) / np.maximum(weight.sum(0), 1e-6)
 
     # Downweight inconsistent depths, including views grazing the surface.
-    shift = average(observations, confidence)
+    # A weighted median keeps a single remote surface from dragging the
+    # initial estimate away from a cluster of agreeing measurements.
+    order = observations.argsort(axis=0)
+    cumulative = np.take_along_axis(confidence, order, axis=0).cumsum(0)
+    mid = (cumulative >= .5*cumulative[-1]).argmax(0)
+    ids = np.arange(len(mid))
+    shift = observations[order[mid, ids], ids]
     for _ in range(2):
         weights = confidence / (1 + ((observations - shift) / .004)**2)
         shift = average(observations, weights)
     support = (weights > .15).sum(0)
     trust = np.clip((support - 1) / 3, 0., 1.) * np.minimum(weights.sum(0) / 1.8, 1.)
+    # Interpolation alone cannot certify a surface, even across many views.
+    trust *= (np.array(direct_hits) & (weights > .15)).any(0)
     lines = average(np.array(ridges), weights)
     # Suppress isolated matches and taper corrections at the edge of a patch.
     density = smooth(trust, 22)
