@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import urllib.request
+import urllib.error
 
 import cv2
 import numpy as np
@@ -73,8 +74,20 @@ def infer(payload):
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
                 url + "/api/generate", json.dumps(payload).encode(), timeout=420) as response:
             return json.load(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(
+                503,
+                f"Ollama çalışıyor ancak {model} modeli kurulu değil. "
+                f"PowerShell'de `ollama pull {model}` çalıştırıp tekrar dene.",
+            ) from exc
+        raise HTTPException(503, f"Ollama isteği reddetti ({exc.code}). Ollama loglarını kontrol et.") from exc
     except (OSError, ValueError) as exc:
-        raise HTTPException(503, f"El yazısı için yerel Ollama ve {model} modeli gerekli. Ollama'yı açıp tekrar dene.") from exc
+        raise HTTPException(
+            503,
+            f"Ollama servisine bağlanılamadı. `ollama serve` ile başlat veya Ollama uygulamasını aç. "
+            f"Gerekli model: {model}.",
+        ) from exc
 
 
 def local_read(image, prompt=PROMPT):

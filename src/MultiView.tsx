@@ -20,6 +20,7 @@ type Job = {
   weakAreaPercent?: number
   orbitElevation?: [number, number]
   estimatedBase?: boolean
+  fallback?: 'silhouette'
   updated?: number
 }
 
@@ -106,6 +107,12 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
   }
   const [failure, setFailure] = useState('')
   const [retry, setRetry] = useState(0)
+  const autoStarted = useRef('')
+  useEffect(() => {
+    if (count < 4 || waiting || sending || job?.state !== 'idle' || autoStarted.current === job.key) return
+    autoStarted.current = job.key
+    void command('POST')
+  }, [count, waiting, sending, job?.state, job?.key, command])
   useEffect(() => {
     setFailure('')
     if (!url) return
@@ -126,9 +133,9 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
     : !job && !error ? 'Tarama kontrol ediliyor…' : error || job?.message || 'Fotoğraflar hazır.'
   return <>
     {ready && (job.weakAreaPercent ?? 0) > 50 && <p className="scan-note" role="status">
-      <strong>Derinlik yetersiz.</strong> Yüzeyin %{job.weakAreaPercent?.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}’inde ölçüm güveni düşük.
+      {job.fallback === 'silhouette' ? <><strong>Yaklaşık AI modeli.</strong> Ortak yüzey bulunamadığı için nesne sınırlarından üretildi. Yeni açılar eklenirse ölçülmüş derinlik modeliyle güncellenir.</> : <><strong>Derinlik yetersiz.</strong> Yüzeyin %{job.weakAreaPercent?.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}’inde ölçüm güveni düşük.
       {job.orbitElevation && <> Çekimler {job.orbitElevation.join('–')}° yukarıdan yapılmış.
-        {job.estimatedBase && ' Taban tahmini.'} Nesne hizasından bir tur daha çek ve tepeden birkaç kare ekle.</>}
+        {job.estimatedBase && ' Taban tahmini.'} Nesne hizasından bir tur daha çek ve tepeden birkaç kare ekle.</>}</>}
     </p>}
     <p className="scan-note">{ready
       ? (visible ? 'Kırmızı alanlarda derinlik ölçümü zayıf.' : 'Zayıf bölgeler gizli.') + ' Yeniden taramak için modelde bir noktaya dokun. Sarı halka seçimini gösterir.'

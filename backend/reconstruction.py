@@ -12,11 +12,12 @@ import cv2
 import numpy as np
 
 if __package__:
-    from . import fusion, photogrammetry as pg
+    from . import fusion, photogrammetry as pg, ai_shape
     from .mesh import binary_stl
 else:
     import fusion
     import photogrammetry as pg
+    import ai_shape
     from mesh import binary_stl
 
 
@@ -48,6 +49,36 @@ def publish_surface(folder, report, vertices, faces, quality):
     tmp = folder / "reconstruction.tmp"
     tmp.write_text(json.dumps(report), encoding="utf-8")
     tmp.replace(folder / "reconstruction.json")
+    return report
+
+
+def publish_silhouette_fallback(folder, key, files, views, error):
+    """Publish an AI silhouette model when stereo has no shared feature points."""
+    stl, details = ai_shape.build(views, files)
+    count = (len(stl) - 84) // 50
+    if count <= 0:
+        raise ValueError("Siluetlerden yaklaşık model üretilemedi.") from error
+    triangles = np.ndarray((count, 3, 3), dtype='<f4', buffer=stl, offset=96,
+                           strides=(50, 12, 4)).copy()
+    vertices = triangles.reshape(-1, 3)
+    faces = np.arange(len(vertices), dtype=np.int32).reshape(-1, 3)
+    quality = np.full(len(vertices), .2, np.float32)
+    path = output(folder, key, 0)
+    path.write_bytes(stl)
+    np.savez(path.with_suffix('.npz'), vertices=vertices, faces=faces, quality=quality)
+    path.with_suffix('.bin').write_bytes(np.full(count, 50, np.uint8).tobytes())
+    report = {
+        "state": "ready", "key": key, "percent": 100,
+        "message": "Yaklaşık siluet modeli hazır",
+        "total": len(files), "depth": [],
+        "outlines": sorted(v["number"] for v in views if v.get("outline")),
+        "omitted": [], "samples": 0, "triangles": count, "generation": 0,
+        "weak": count, "weakAreaPercent": 100.0,
+        "fallback": "silhouette", "fallbackDetails": details,
+    }
+    tmp = folder / 'reconstruction.tmp'
+    tmp.write_text(json.dumps(report), encoding='utf-8')
+    tmp.replace(folder / 'reconstruction.json')
     return report
 
 
@@ -154,7 +185,13 @@ def capture_depth(folder, files, views, cache, progress, cancel):
 def reconstruct(folder, files, views, key, progress, cancel):
     cache = depth_cache(folder, files, views)
     if not cache.is_file():
-        capture_depth(folder, files, views, cache, progress, cancel)
+        try:
+            capture_depth(folder, files, views, cache, progress, cancel)
+        except ValueError as exc:
+            if "Ortak yüzeyler bulunamadı" not in str(exc):
+                raise
+            progress(86, "Ortak yüzey bulunamadı. Yapay zekâ siluet modeli hazırlanıyor")
+            return publish_silhouette_fallback(folder, key, files, views, exc)
     progress(82, "Nesne sınırları ve yüzeyler hizalanıyor")
     groups = load_measurements(cache)
     photos, masks, gray_frames = {}, {}, {}

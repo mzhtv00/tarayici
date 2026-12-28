@@ -24,7 +24,7 @@ Belge oturumunda sayfaları yükle veya telefonla çek. İki seçenek arasında 
 
 ## El yazısı ve kaynak kod
 
-Windows'ta Ollama'yı aç. `ollama list` çıktısında `qwen3.5:4b` yoksa bir defa `ollama pull qwen3.5:4b` çalıştır. Docker Desktop, Windows'taki Ollama'ya `host.docker.internal:11434` üzerinden bağlanır. Docker dışında varsayılan adres `127.0.0.1:11434`. Yerel görsel modeli `OCR_MODEL` ile seçebilirsin.
+Windows'ta Ollama'yı aç. Servis çalışmıyorsa PowerShell'de `ollama serve` komutunu açık bırak. `ollama list` çıktısında `qwen3.5:4b` yoksa bir defa `ollama pull qwen3.5:4b` çalıştır. Docker Desktop, Windows'taki Ollama'ya `host.docker.internal:11434` üzerinden bağlanır. 11434 portu başka bir program tarafından kullanılıyorsa Ollama'yı `$env:OLLAMA_HOST='127.0.0.1:11435'; ollama serve` ile 11435 portunda başlatıp proje kökünde `.env` dosyasına `OCR_OLLAMA_URL=http://host.docker.internal:11435` satırını ekleyebilirsin. Docker dışında varsayılan adres `127.0.0.1:11434`. Yerel görsel modeli `OCR_MODEL` ile seçebilirsin.
 
 **Belge tara → Metni tanı ve incele** ile başla. Otomatik mod dört yöndeki okumayı karşılaştırır. Kod yapısı veya çok sayıda düşük güvenli kelime görürse sayfayı yerel görsel modele iletir. El yazısı ve kod modunda model her sayfada kullanılır. Basılı metin modu yalnızca Tesseract kullanır.
 
