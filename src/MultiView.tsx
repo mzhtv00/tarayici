@@ -21,6 +21,7 @@ type Job = {
   orbitElevation?: [number, number]
   estimatedBase?: boolean
   fallback?: 'silhouette'
+  fallbackReason?: string
   updated?: number
 }
 
@@ -63,8 +64,10 @@ export function useReconstruction(id: string, key: string, active: boolean) {
     try {
       const response = await request(path, { method })
       setJob(await response.json())
+      return true
     } catch (e) {
       setError((e as Error).message)
+      return false
     } finally {
       setSending(false)
       setRefresh(n => n + 1)
@@ -107,12 +110,26 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
   }
   const [failure, setFailure] = useState('')
   const [retry, setRetry] = useState(0)
+  const approximate = ready && job.fallback === 'silhouette'
   const autoStarted = useRef('')
+  const [attempt, setAttempt] = useState(0)
+  const commandRef = useRef(command)
+  useEffect(() => { commandRef.current = command })
+  const jobKey = job?.key
+  const idle = job?.state === 'idle'
+  useEffect(() => { setAttempt(0) }, [jobKey])
   useEffect(() => {
-    if (count < 4 || waiting || sending || job?.state !== 'idle' || autoStarted.current === job.key) return
-    autoStarted.current = job.key
-    void command('POST')
-  }, [count, waiting, sending, job?.state, job?.key, command])
+    if (count < 4 || waiting || !idle || !jobKey || autoStarted.current === jobKey || attempt >= 5) return
+    // Wait for a pause between photos, so a running scan is not cancelled by every new capture.
+    const timer = window.setTimeout(async () => {
+      autoStarted.current = jobKey
+      if (await commandRef.current('POST')) return
+      // The previous job may still be releasing the GPU.
+      autoStarted.current = ''
+      setAttempt(n => n + 1)
+    }, 8000)
+    return () => window.clearTimeout(timer)
+  }, [count, waiting, idle, jobKey, attempt])
   useEffect(() => {
     setFailure('')
     if (!url) return
@@ -133,18 +150,21 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
     : !job && !error ? 'Tarama kontrol ediliyor…' : error || job?.message || 'Fotoğraflar hazır.'
   return <>
     {ready && (job.weakAreaPercent ?? 0) > 50 && <p className="scan-note" role="status">
-      {job.fallback === 'silhouette' ? <><strong>Yaklaşık AI modeli.</strong> Ortak yüzey bulunamadığı için nesne sınırlarından üretildi. Yeni açılar eklenirse ölçülmüş derinlik modeliyle güncellenir.</> : <><strong>Derinlik yetersiz.</strong> Yüzeyin %{job.weakAreaPercent?.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}’inde ölçüm güveni düşük.
+      {job.fallback === 'silhouette' ? <><strong>Yaklaşık AI modeli.</strong> Yalnızca nesnenin dış sınırlarından üretildi, yüzey ayrıntısı içermez. Nedeni: {job.fallbackReason ?? 'Ortak yüzey bulunamadı.'}</> : <><strong>Derinlik yetersiz.</strong> Yüzeyin %{job.weakAreaPercent?.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}’inde ölçüm güveni düşük.
       {job.orbitElevation && <> Çekimler {job.orbitElevation.join('–')}° yukarıdan yapılmış.
         {job.estimatedBase && ' Taban tahmini.'} Nesne hizasından bir tur daha çek ve tepeden birkaç kare ekle.</>}</>}
     </p>}
-    <p className="scan-note">{ready
+    {approximate && <button className="start-stereo" disabled={sending} onClick={() => command('POST')}>
+      <Box size={17}/>{sending ? 'Başlatılıyor…' : 'Ayrıntılı modeli yeniden dene'}
+    </button>}
+    <p className="scan-note">{approximate ? 'Modeli döndürüp inceleyebilir veya STL olarak indirebilirsin.' : ready
       ? (visible ? 'Kırmızı alanlarda derinlik ölçümü zayıf.' : 'Zayıf bölgeler gizli.') + ' Yeniden taramak için modelde bir noktaya dokun. Sarı halka seçimini gösterir.'
       : 'Objenin etrafında küçük adımlarla ilerle. Her yüzeyi üst üste binen açılardan göster. Çekim bitince tüm fotoğrafları birlikte işle.'}</p>
     <div className="model-stage">
       {ready ? <>
         {mesh && valid && <Suspense fallback={<div className="model-message">Önizleme açılıyor…</div>}>
-          <ModelPreview data={mesh.data} scores={mesh.scores} visible={visible} target={target}
-            onPick={face => mesh.url === url && change(() => request(path + '/target' + query + '&face=' + face, { method: 'POST' }))}/>
+          <ModelPreview data={mesh.data} scores={mesh.scores} visible={visible && !approximate} target={target}
+            onPick={face => !approximate && mesh.url === url && change(() => request(path + '/target' + query + '&face=' + face, { method: 'POST' }))}/>
         </Suspense>}
         {mesh?.url !== url && <div className="model-message" role="status">
           {!valid ? 'Uzunluk 0 ile 5000 mm arasında olmalı.' : failure || 'Model yükleniyor…'}
@@ -164,14 +184,14 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
       </div>}
     </div>
     {ready && <>
-      <div className="region-bar">
+      {!approximate && <div className="region-bar">
         <label><input type="checkbox" checked={visible} onChange={e => setVisible(e.target.checked)}/> Zayıf bölgeleri göster</label>
         {!target && job.weak > 0 && <button className="filter" disabled={busy} onClick={() => {
           setVisible(true)
           void change(() => request(path + '/target' + query, { method: 'POST' }))
         }}>Tekrar çekilecek bölge öner</button>}
         {!!job.generation && <span>+{job.generation} bölge çekimi · Son çekimde {job.updated} nokta doğrulandı</span>}
-      </div>
+      </div>}
       {target && <>
         <Region path={path} target={target}/>
         <div className="region-bar">

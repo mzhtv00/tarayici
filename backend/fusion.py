@@ -274,10 +274,78 @@ def estimate_view(i, known, points, loops, aspect):
     return cam
 
 
+def outline_agreement(cam, points, loop):
+    """Overlap of the convex projected shape and the photographed outline."""
+    size = 256
+    drawn = []
+    for uv in (cam.project(points), loop):
+        canvas = np.zeros((size, size), np.uint8)
+        polygon = np.int32(np.clip(np.rint(uv * size), -4 * size, 5 * size))
+        cv2.fillConvexPoly(canvas, cv2.convexHull(polygon.reshape(-1, 1, 2)), 1)
+        drawn.append(canvas > 0)
+    return np.count_nonzero(drawn[0] & drawn[1]) / max(1, np.count_nonzero(drawn[0] | drawn[1]))
+
+
+def misplaced(cams, points, loops):
+    """Photos whose outline contradicts the shape that the other photos agree on."""
+    scores = np.array([outline_agreement(c, points, loops[c.number]) for c in cams])
+    limit = min(.82, np.median(scores) - .1)
+    worst = [c for _, c in sorted(zip(scores, cams), key=lambda item: item[0]) if _ < limit]
+    # Never discard so many photos that the remaining ones define the shape alone.
+    return worst[:max(0, min(len(cams) // 5, len(cams) - 3))]
+
+
+def join_group(group, used):
+    """Place a group through a photo it shares with the placed cameras. Needs no shape guess."""
+    placed = {c.number: c for c in used if c.depth is not None}
+    best = None
+    for cam in group:
+        ref = placed.get(cam.number)
+        if ref is None or cam.depth is None:
+            continue
+        depth = cv2.resize(cam.depth, ref.depth.shape[::-1], interpolation=cv2.INTER_NEAREST)
+        valid = (depth > 0) & (ref.depth > 0) & np.isfinite(depth) & np.isfinite(ref.depth)
+        count = np.count_nonzero(valid)
+        if count < 200 or (best and count <= best[0]):
+            continue
+        # Both depth maps show the same surface, so their ratio is the scale between the groups.
+        ratios = ref.depth[valid] / depth[valid]
+        scale = np.median(ratios)
+        if np.median(abs(ratios / scale - 1)) < .03:
+            best = count, scale, cam, ref
+    if best is None:
+        return []
+    _, scale, cam, ref = best
+    turn, offset = cam.rot.T @ ref.rot, cam.rot.T @ (ref.t / scale - cam.t)
+    result = []
+    for c in group:
+        if c.number not in {u.number for u in used}:
+            depth = None if c.depth is None else c.depth * scale
+            result.append(Camera(c.number, c.intr, c.rot @ turn, scale * (c.rot @ offset + c.t), depth,
+                                 primary=c.primary))
+    return result
+
+
 def register(groups, masks, photos):
     loops = contours(masks)
     used, reference = [], None
-    for group in groups:
+    groups = sorted(groups, key=len, reverse=True)
+    waiting = list(groups)
+    while waiting:
+        # Groups sharing a photo with the placed ones go first. Their position is measured.
+        joined = []
+        for group in waiting:
+            if used:
+                joined = join_group([c for c in group if c.number in loops], used)
+                agreement = [outline_agreement(c, reference, loops[c.number]) for c in joined]
+                if joined and np.median(agreement) > .7:
+                    used.extend(joined)
+                    break
+                joined = []
+        if joined:
+            waiting = [g for g in waiting if g is not group]
+            continue
+        group = waiting.pop(0)
         possible = [c for c in group if c.number in loops and c.number not in {v.number for v in used}]
         if len(possible) < 3:
             continue
@@ -291,11 +359,28 @@ def register(groups, masks, photos):
             used.extend(align_group(reference, valid, loops, used, photos))
     if len(used) < 3:
         raise ValueError("En az üç güvenilir kamera konumu gerekli. Birbirine yakın açılardan daha fazla fotoğraf çek.")
-    silhouettes = []
-    for i in sorted(loops.keys() - {c.number for c in used}):
-        cam = estimate_view(i, used, reference, loops, masks[i].shape[1] / masks[i].shape[0])
-        if cam:
-            silhouettes.append(cam)
+    def shape(cams):
+        # Every placed outline narrows the shape, including the opposite side.
+        hull = rough_hull(cams, masks)
+        return support_points(hull) if len(hull) >= 80 else reference
+
+    def place(points):
+        found = (estimate_view(i, used, points, loops, masks[i].shape[1] / masks[i].shape[0])
+                 for i in sorted(loops.keys() - {c.number for c in used}))
+        return [cam for cam in found if cam]
+
+    if len(used) < len(loops):
+        reference = shape(used)
+    silhouettes = place(reference)
+    if silhouettes:
+        # The first pass fills in unseen sides. Position those photos again on the improved shape.
+        reference = shape(used + silhouettes)
+        silhouettes = place(reference)
+    wrong = {c.number for c in misplaced(used, reference, loops)}
+    if wrong:
+        used = [c for c in used if c.number not in wrong]
+        reference = shape(used + silhouettes)
+        silhouettes = place(reference)
     return used + silhouettes, reference
 
 

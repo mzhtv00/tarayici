@@ -351,6 +351,8 @@ def select_region(session_id: str, key: str, generation: int, face: int | None =
     session = object_session(session_id)
     with session["lock"]:
         path = ready_model(session, key, generation)
+        if session["reconstruction"].get("fallback"):
+            raise HTTPException(409, "Yaklaşık modelde bölge seçilemez. Önce ayrıntılı modeli oluştur.")
         with np.load(path.with_suffix(".npz")) as mesh, np.load(path.parent / f"references-{key}.npz") as archive:
             vertices, faces = mesh["vertices"], mesh["faces"]
             try:
@@ -464,7 +466,7 @@ def start_reconstruction(session_id: str):
     session = object_session(session_id)
     with session["lock"]:
         previous = reconstruction.status(session)
-        if previous["state"] in {"ready", "running"}:
+        if previous["state"] == "running" or (previous["state"] == "ready" and not previous.get("fallback")):
             return previous
         views = [visible_view(record) for record in session["views"]]
         if sum(bool(view.get("outline")) for view in views) < 4:

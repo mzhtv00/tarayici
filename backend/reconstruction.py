@@ -74,7 +74,7 @@ def publish_silhouette_fallback(folder, key, files, views, error):
         "outlines": sorted(v["number"] for v in views if v.get("outline")),
         "omitted": [], "samples": 0, "triangles": count, "generation": 0,
         "weak": count, "weakAreaPercent": 100.0,
-        "fallback": "silhouette", "fallbackDetails": details,
+        "fallback": "silhouette", "fallbackReason": str(error), "fallbackDetails": details,
     }
     tmp = folder / 'reconstruction.tmp'
     tmp.write_text(json.dumps(report), encoding='utf-8')
@@ -183,15 +183,22 @@ def capture_depth(folder, files, views, cache, progress, cancel):
 
 
 def reconstruct(folder, files, views, key, progress, cancel):
+    try:
+        return measure(folder, files, views, key, progress, cancel)
+    except ValueError as exc:
+        # Any stereo failure still leaves usable outlines. Cancellation is not a ValueError.
+        logger.warning("Stereo unavailable, using silhouettes: %s", exc)
+        progress(86, "Derinlik ölçülemedi. Dış sınırlardan yaklaşık model hazırlanıyor")
+        try:
+            return publish_silhouette_fallback(folder, key, files, views, exc)
+        except ValueError:
+            raise exc from None
+
+
+def measure(folder, files, views, key, progress, cancel):
     cache = depth_cache(folder, files, views)
     if not cache.is_file():
-        try:
-            capture_depth(folder, files, views, cache, progress, cancel)
-        except ValueError as exc:
-            if "Ortak yüzeyler bulunamadı" not in str(exc):
-                raise
-            progress(86, "Ortak yüzey bulunamadı. Yapay zekâ siluet modeli hazırlanıyor")
-            return publish_silhouette_fallback(folder, key, files, views, exc)
+        capture_depth(folder, files, views, cache, progress, cancel)
     progress(82, "Nesne sınırları ve yüzeyler hizalanıyor")
     groups = load_measurements(cache)
     photos, masks, gray_frames = {}, {}, {}
