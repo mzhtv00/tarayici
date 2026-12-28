@@ -49,6 +49,8 @@ export function CapturePage() {
   const [message, setMessage] = useState('Oturum açılıyor…')
   const [pending, setPending] = useState(0)
   const [opening, setOpening] = useState(false)
+  const [connectionFailed, setConnectionFailed] = useState(false)
+  const [attempt, retry] = useState(0)
   const [auto, setAuto] = useState(false)
   const [detection, setDetection] = useState<Detection | null>(null)
   const [offline, setOffline] = useState(false)
@@ -82,13 +84,20 @@ export function CapturePage() {
 
   useEffect(() => {
     let active = true
+    setConnectionFailed(false)
+    setMessage('Oturum açılıyor…')
     request(sessionPath(id)).then(r => r.json()).then((s: Session) => {
       if (!active) return
       setSession(s)
       setMessage(s.kind === 'object' ? 'Başlatınca önizlemeler sunucuya gönderilir ve uygun kareler otomatik kaydedilir.' : 'Belgenin dört köşesini de kadraja al.')
-    }).catch(e => { if (active) setMessage(e.message) })
+    }).catch(e => {
+      if (active) {
+        setMessage(e.message)
+        setConnectionFailed(true)
+      }
+    })
     return () => { active = false }
-  }, [id])
+  }, [id, attempt])
 
   useEffect(() => {
     if (!stream) return
@@ -261,7 +270,8 @@ export function CapturePage() {
       {target && <Region path={path} target={target}/>}
       <b role="status">{message}</b>
       <div className="camera-controls">
-        {!stream ? <button className="primary" disabled={!session || opening} onClick={() => start(facing)}><Camera size={18}/> {isObject && !target && facing === 'environment' ? 'Taramayı başlat' : 'Kamerayı aç'}</button>
+        {connectionFailed ? <button className="primary" onClick={() => retry(n => n+1)}>Yeniden bağlan</button>
+          : !stream ? <button className="primary" disabled={!session || opening} onClick={() => start(facing)}><Camera size={18}/> {isObject && !target && facing === 'environment' ? 'Taramayı başlat' : 'Kamerayı aç'}</button>
           : <>
             <button className="shutter" aria-label="Fotoğraf çek" disabled={!aspect || target?.busy || pending >= (isObject && !target ? 2 : 1)} onClick={() => shoot(false)}><span/></button>
             {isObject && !target && <button className="auto-button" aria-pressed={auto} onClick={() => {

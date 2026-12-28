@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from zipfile import BadZipFile, ZipFile
 from pathlib import Path
 from typing import Literal
 
@@ -102,6 +103,9 @@ def create_session(payload: NewSession):
     session = new_session(folder, payload.kind)
     if payload.kind == "object":
         save_views(session)
+    else:
+        # A phone can open the QR link before the first capture is uploaded.
+        (folder / "document.json").write_text('{"kind":"document"}', encoding="utf8")
     sessions[session_id] = session
     return public_session(session)
 
@@ -117,12 +121,14 @@ def get_session(session_id: str) -> dict:
         if not manifest.is_file():
             # Reopen saved document captures after a service restart.
             pages = sorted(folder.glob("[0-9][0-9][0-9][0-9].jpg"))
-            if pages and all(p.name == f"{i:04d}.jpg" for i,p in enumerate(pages,1)):
+            if (pages or (folder / "document.json").is_file()) and all(
+                    p.name == f"{i:04d}.jpg" for i, p in enumerate(pages, 1)):
                 session = new_session(folder, "document")
                 session["files"] = pages
                 saved = folder / "crops.json"
                 if saved.is_file():
                     session.update(json.loads(saved.read_text(encoding="utf8")))
+                restore_ocr(session)
                 return sessions.setdefault(key, session)
             raise HTTPException(404, "Oturum bulunamadı. Bilgisayarda yeni bir oturum aç.")
         session = new_session(folder, "object")
@@ -232,6 +238,7 @@ def add_capture(session_id: str, file: UploadFile = File(...), sector: str = For
         path.write_bytes(encoded)
         session["files"].append(path)
         session["ocr_ready"] = False
+        session["ocr_token"] = None
         session["status"] = "capturing"
         return public_session(session)
 
@@ -482,6 +489,22 @@ def make_model(session_id: str, selection: ModelRequest, remember: bool = True):
 
 
 
+def restore_ocr(session):
+    archive = session["folder"] / "ocr.zip"
+    if not archive.is_file():
+        return
+    try:
+        with ZipFile(archive) as saved:
+            record = json.loads(saved.read("review.json"))
+            if (record["revision"] == session["crop_revision"]
+                    and len(record["pages"]) == len(session["files"])):
+                session.update(readings=record["pages"], mode=record["mode"],
+                               ocr_token=record["token"], ocr_ready=True, status="ready")
+    except (BadZipFile, ValueError, KeyError, OSError):
+        # A damaged cache must not prevent reopening the original photos.
+        return
+
+
 def run_ocr(session: dict, mode=None, corrections=None) -> None:
     with session["lock"]:
         if session.get("ocr_ready") and corrections is None and mode in (None, session.get("mode")):
@@ -583,11 +606,6 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             pdf.showPage()
         pdf.save()
         extracted_pages = [r["text"] for r in readings]
-        session["pdf_path"] = session["folder"] / "tarama-searchable.pdf"
-        session["pdf_path"].write_bytes(output.getvalue())
-        session["text_path"] = session["folder"] / "tarama-metin.txt"
-        session["text_path"].write_text("\n\n--- Sayfa sonu ---\n\n".join(extracted_pages), encoding="utf-8")
-        session["docx_path"] = session["folder"] / "tarama-duzenlenebilir.docx"
         word = Document()
         word.add_heading("Taranan belge — OCR metni", level=1)
         for index, text in enumerate(extracted_pages):
@@ -604,10 +622,20 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
                     run.font.size = Pt(9)
                 if token in weak:
                     run.font.highlight_color = WD_COLOR_INDEX.YELLOW
-        word.save(session["docx_path"])
+        word.save(temp_root / "document.docx")
+        token = uuid.uuid4().hex
+        # Publish the three formats and editable transcript as one version.
+        archive = temp_root / "ocr.zip"
+        with ZipFile(archive, "w") as saved:
+            saved.writestr("review.json", json.dumps(dict(pages=readings, mode=mode,
+                            revision=session["crop_revision"], token=token)))
+            saved.writestr("document.pdf", output.getvalue())
+            saved.writestr("document.txt", "\n\n--- Sayfa sonu ---\n\n".join(extracted_pages))
+            saved.write(temp_root / "document.docx", "document.docx")
         with session["lock"]:
             if len(pages) == len(session["files"]):
-                session.update(readings=readings, mode=mode, ocr_token=uuid.uuid4().hex)
+                archive.replace(session["folder"] / "ocr.zip")
+                session.update(readings=readings, mode=mode, ocr_token=token)
                 session["ocr_ready"] = True
                 session["status"] = "ready"
             else:
@@ -775,29 +803,43 @@ def preview_text(session_id: str, mode: Literal["auto", "vision", "print"] = "au
         return {"pages": session["readings"], "token": session["ocr_token"]}
 
 
-def document_export(session_id: str, output: str) -> bytes:
+@app.get("/api/sessions/{session_id}/ocr")
+def saved_text(session_id: str):
+    session = get_session(session_id)
+    with session["lock"]:
+        if session.get("ocr_ready"):
+            return dict(pages=session["readings"], token=session["ocr_token"], mode=session["mode"])
+        return None
+
+
+def document_export(session_id: str, output: str, version: str | None) -> bytes:
     session = get_session(session_id)
     if session["kind"] != "document":
         raise HTTPException(400, "OCR exports are only available for document sessions")
     # Serialize generation and reading, while allowing captures and status polls.
     with session["ocr_lock"]:
-        run_ocr(session)
-        return session[output].read_bytes()
+        if version is None:
+            run_ocr(session)
+        with session["lock"]:
+            if not session.get("ocr_ready") or (version is not None and version != session["ocr_token"]):
+                raise HTTPException(409, "Belge değişti. Güncel metni açıp tekrar indir.")
+            with ZipFile(session["folder"] / "ocr.zip") as saved:
+                return saved.read(output)
 
 
 @app.get("/api/sessions/{session_id}/pdf")
-def make_pdf(session_id: str):
-    return Response(document_export(session_id, "pdf_path"), media_type="application/pdf",
+def make_pdf(session_id: str, v: str | None = None):
+    return Response(document_export(session_id, "document.pdf", v), media_type="application/pdf",
                     headers={"Content-Disposition": f'attachment; filename="tarama-{session_id[:8]}.pdf"'})
 
 
 @app.get("/api/sessions/{session_id}/docx")
-def make_docx(session_id: str):
-    return Response(document_export(session_id, "docx_path"), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+def make_docx(session_id: str, v: str | None = None):
+    return Response(document_export(session_id, "document.docx", v), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     headers={"Content-Disposition": f'attachment; filename="tarama-{session_id[:8]}.docx"'})
 
 
 @app.get("/api/sessions/{session_id}/text")
-def make_text(session_id: str):
-    return Response(document_export(session_id, "text_path"), media_type="text/plain; charset=utf-8",
+def make_text(session_id: str, v: str | None = None):
+    return Response(document_export(session_id, "document.txt", v), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="tarama-{session_id[:8]}.txt"'})

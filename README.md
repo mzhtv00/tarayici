@@ -132,7 +132,21 @@ Yeni bir Quick Tunnel başlattığında URL değişir; 4. adımdaki `SCAN_PUBLIC
 
 ## Şu an çalışan akış
 
-1. Belge veya obje oturumu açılır; masaüstünde QR gösterilir.
+1. Belge veya obje oturumu açılır. Telefonun erişebildiği bir adreste masaüstünde QR gösterilir. Yerel `localhost` bağlantısında aynı cihazın kamerası ve dosya yükleme seçenekleri kullanılabilir.
 2. Telefon QR bağlantısını açar, kamera izni alır ve JPEG görüntüyü API'ye yükler. Obje ekranında dosya seçerek birden fazla görseli toplu yüklemek de mümkündür.
 3. Basılı sayfalarda PDF, görüntü üzerinde aranabilir metin katmanı içerir. Görsel modelle okunan veya elle düzeltilen sayfalar seçilebilir dijital metin olarak dizilir. Word ve TXT çıktıları aynı metni kullanır.
-4. Obje oturumları yeniden açılabilir. Sayfa yenilendiğinde belge oturumu da bağlantıdan geri yüklenir. Bu bağlantıyı gizli tutun. Belge oturumu bilgisi API belleğinde tutulduğu için yeniden başlatmada sıfırlanır.
+4. Oturum bağlantısını gizli tutun. Belge fotoğrafları, kırpma ayarları, kaydedilmiş metin ve obje taramaları Docker veri biriminde kalır. Bağlantıyı yeniden açıp metin seçeneğine geçtiğinizde son kayıt yüklenir. Yeni sayfa eklendiğinde veya kırpma değiştiğinde metni yeniden tanıtın. Eski sürüme ait indirme bağlantıları artık geçerli olmaz.
+
+## Doğrulama
+
+Çalışan Docker servislerinde PowerShell ile aşağıdaki kontrolleri çalıştırabilirsiniz. HTTP testi iki örnek oturum oluşturur, sentetik görselleri yükler ve Nginx üzerinden çıktıların içeriğini kontrol eder.
+
+```powershell
+npm run build
+docker compose exec -T backend python -m unittest discover
+Get-Content -Raw -Encoding UTF8 scripts/check_api.py | docker compose exec -T backend python -
+```
+
+HTTP testi basılı metin tanımayı, kırpma ve sürüm çakışmalarını, metin düzenlemeyi, PDF, Word ve TXT çıktılarını, obje maskelerini ve hızlı STL üretimini kapsar. Fiziksel kamera ve ayrıntılı COLMAP işlemi ayrıca denenmelidir.
+
+Hazır bir ayrıntılı modeli değiştirmeden kontrol etmek için son komutta `python -` sonrasına oturum kimliğini ekleyin. Bu seçenek fotoğraf sayısını, STL geometrisini, 125 mm ölçekli indirmeyi ve yüzey güven haritasını denetler.

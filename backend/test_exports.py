@@ -26,6 +26,13 @@ class Exports(unittest.TestCase):
         main.add_capture(self.key, UploadFile(io.BytesIO(main.jpeg(img, 95)),
             headers=Headers({"content-type":"image/jpeg"})))
 
+    def test_empty_document_qr_survives_restart(self):
+        key = str(uuid.uuid4())
+        created = main.create_session(main.NewSession(id=key, kind="document"))
+        main.sessions.pop(key)
+        self.addCleanup(main.sessions.pop, key, None)
+        self.assertEqual(main.read_session(key), created)
+
     def test_crop_preview_rotation_and_restore(self):
         self.page()
         original = main.sessions[self.key]["files"][0].read_bytes()
@@ -107,12 +114,31 @@ class Exports(unittest.TestCase):
         with patch.object(main.reading,"read_page",return_value=(np.zeros((10,10)),[],info)):
             result = main.preview_text(self.key, "vision")
         edited = main.Review(token=result["token"],pages=["Edited 123"])
-        main.preview_text(self.key, "vision", edited)
+        saved = main.preview_text(self.key, "vision", edited)
+        main.sessions.pop(self.key)
+        self.assertEqual(main.saved_text(self.key)["token"], saved["token"])
+        for export in (main.make_text, main.make_docx, main.make_pdf):
+            with self.assertRaises(main.HTTPException) as outdated:
+                export(self.key, result["token"])
+            self.assertEqual(outdated.exception.status_code, 409)
+        self.assertEqual(main.make_text(self.key, saved["token"]).body, b"Edited 123")
         main.image_pdf(self.key)
         self.assertEqual(main.make_text(self.key).body.strip(), b"Edited 123")
         self.assertTrue(main.make_pdf(self.key).body.startswith(b"%PDF"))
         doc = Document(io.BytesIO(main.make_docx(self.key).body))
         self.assertEqual(doc.paragraphs[-1].text, "Edited 123")
+        self.page()
+        main.sessions.pop(self.key)
+        self.assertIsNone(main.saved_text(self.key))
+
+    def test_crop_invalidates_saved_text_after_restart(self):
+        result = main.preview_text(self.key, "print")
+        main.save_crop(self.key, 1, main.PageCrop(turns=2, revision=0))
+        main.sessions.pop(self.key)
+        self.assertIsNone(main.saved_text(self.key))
+        with self.assertRaises(main.HTTPException) as outdated:
+            main.make_pdf(self.key, result["token"])
+        self.assertEqual(outdated.exception.status_code, 409)
 
     def test_missing_engine(self):
         with patch.dict(os.environ, TESSERACT_CMD="nonexistent-ocr-command"):

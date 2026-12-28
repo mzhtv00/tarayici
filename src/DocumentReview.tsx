@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { FileImage, FileText, Download } from 'lucide-react'
 import { request, sessionPath } from './scans'
 import { PageCrop } from './PageCrop'
@@ -76,6 +76,18 @@ function TextExport({ id, uploading }: Omit<Props, 'count'>) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const path = sessionPath(id)
+  const [restoring, setRestoring] = useState(true)
+  useEffect(() => {
+    let active = true
+    request(path + '/ocr').then(r => r.json()).then((saved: (Result & { mode: string }) | null) => {
+      if (!active || !saved) return
+      setMode(saved.mode)
+      setResult(saved)
+      setDraft(saved.pages.map(page => page.text))
+    }).catch(e => { if (active) setError(e.message) })
+      .finally(() => { if (active) setRestoring(false) })
+    return () => { active = false }
+  }, [path])
   async function read(save = false) {
     setBusy(true)
     setError('')
@@ -91,6 +103,7 @@ function TextExport({ id, uploading }: Omit<Props, 'count'>) {
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
   }
+  if (restoring) return <p role="status">Kayıtlı metin kontrol ediliyor…</p>
   return <div>
     <div className="reading-actions">
       <select aria-label="Okuma yöntemi" value={mode} disabled={busy || editing || uploading}
