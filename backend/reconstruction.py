@@ -172,11 +172,12 @@ def reconstruct(folder, files, views, key, progress, cancel):
         masks[i] = fusion.refine_mask(photos[i], view)
     cams, points = fusion.register(groups, masks, photos)
     corrected = {v["number"] for v in views if v.get("corrected")}
+    coverage = {}
     vertices, faces, samples, quality, poses = fusion.volume(cams, masks, corrected, points, progress, cancel, photos,
-                                                             gray_frames=gray_frames)
+                                                             gray_frames=gray_frames, report=coverage)
     used = {c.number for c in cams}
     report = {
-        "state": "ready", "key": key, "percent": 100, "message": "Model hazır",
+        **coverage, "state": "ready", "key": key, "percent": 100, "message": "Model hazır",
         "total": len(files), "depth": sorted(samples), "outlines": sorted(used - samples.keys()),
         "omitted": sorted(masks.keys() - used), "samples": sum(samples.values()), "triangles": len(faces),
     }

@@ -5,7 +5,6 @@ import { chooseViews, type Choice } from './selection'
 import { MaskEditor } from './MaskEditor'
 import { MultiView, useReconstruction } from './MultiView'
 
-import AiModel from './AiModel'
 const ModelPreview = lazy(() => import('./ModelPreview'))
 
 export function Outline({ detection }: { detection: Detection }) {
@@ -90,7 +89,6 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
   const { id, captures, revision = 0, selection: last } = session
   const [views, setViews] = useState<View[]>([])
   const [multi, setMulti] = useState(true)
-  const [ai, setAi] = useState(() => new URLSearchParams(location.search).get('model') === 'ai')
   const [fixed, setFixed] = useState(() => savedChoice(last))
   const [slot, setSlot] = useState(0)
   const [length, setLength] = useState(String(last?.length_mm ?? 100))
@@ -103,7 +101,7 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
   const knownRevision = views.reduce((n, view) => n + (view.revision ?? 0), 0)
   const waiting = captures > views.length || revision > knownRevision
   const version = captures + '-' + Math.max(revision, knownRevision)
-  const task = useReconstruction(id, version, multi && captures >= 4 && !uploading)
+  const task = useReconstruction(id, version, captures >= 4 && !uploading)
   const running = task.job?.state === 'running' || task.sending
 
   // Follow a correction made on the phone until the local user takes control.
@@ -130,7 +128,11 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
     return () => { active = false; window.clearTimeout(timer) }
   }, [id, views.length, knownRevision, revision, waiting, retry])
 
-  const choice = useMemo(() => chooseViews(views, fixed), [views, fixed])
+  const singleLevel = !!task.job?.orbitElevation
+  const choice = useMemo(() => {
+    if (singleLevel) return fixed ?? { numbers: [0, 0, 0], rotations: [0, 0, 0] }
+    return chooseViews(views, fixed)
+  }, [views, fixed, singleLevel])
   const { numbers: selected, rotations } = choice
   const validLength = Number(length) > 0 && Number(length) <= 5000
   const body = selected[0] && selected[1] && validLength ? JSON.stringify({
@@ -165,7 +167,7 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
     if (!editing) return
     setViews(old => old.map(v => v.number === view.number ? view : v))
     if (multi) {
-      if (!ai && task.job?.state === 'ready') void task.command('POST')
+      if (task.job?.state === 'ready') void task.command('POST')
     } else if (view.state === 'ok') {
       if (editing.choice.numbers[index] === view.number) setFixed(editing.choice)
       else select(index, view.number, editing.choice)
@@ -180,10 +182,11 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
 
   const usable = views.filter(view => view.state === 'ok')
   const segmented = views.filter(view => view.segmenter === 'birefnet' && !view.corrected).length
-  const pending = views.filter(view => view.state !== 'ok' || (multi && !ai && task.job?.omitted?.includes(view.number)))
+  const pending = views.filter(view => view.state !== 'ok' || (multi && task.job?.omitted?.includes(view.number)))
   const message = loadError ? 'Fotoğraflar yüklenemedi. Yeniden bağlanılıyor…'
     : uploading || waiting ? 'Fotoğraflar inceleniyor…'
     : !validLength ? '0’dan büyük, en fazla 5000 mm uzunluk gir.'
+    : singleLevel && !body ? 'Tüm fotoğraflar eğik açıdan çekilmiş. Taslak için tam üstten ve nesne hizasından birer kare ekle.'
     : !body ? (usable.length === 1 ? 'Farklı bir açı daha gerekli. Üstten ve yandan çekim yap.' :
       captures ? 'Sınırları düzelt veya farklı açılardan yeniden çek.' : 'Üstten ve yandan birer fotoğraf çek. Model burada oluşacak.')
     : model.error || (!model.ready ? 'Model hazırlanıyor…' : '')
@@ -192,16 +195,11 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
     <div className="model-title">
       <Box size={21}/><h2>3D önizleme</h2>
       <div className="model-modes">
-        <button aria-pressed={multi && !ai} onClick={() => { setAi(false); setMulti(true) }}>Tüm kareler ({captures})</button>
-        <button aria-pressed={ai} onClick={() => { setAi(true); setMulti(true) }}>Dış sınır</button>
-        <button aria-pressed={!multi} onClick={() => { setAi(false); setMulti(false) }}>Hızlı taslak</button>
+        <button aria-pressed={multi} onClick={() => setMulti(true)}>Tüm kareler ({captures})</button>
+        <button aria-pressed={!multi} onClick={() => setMulti(false)}>Hızlı taslak</button>
       </div>
     </div>
-    {multi && !ai && (task.job?.state === 'error' || (task.job?.weakAreaPercent ?? 0) > 80) &&
-      <button className="primary" onClick={() => setAi(true)}><Sparkles size={16}/>Dış sınır modelini göster</button>}
-    {ai ? <AiModel key={id + version} id={id} version={version} blocked={running || uploading || waiting}
-      length={length} onLength={value => { setLength(value); setChanged(true) }}/> :
-    multi ? <MultiView task={task} length={length} onLength={value => { setLength(value); setChanged(true) }}
+    {multi ? <MultiView task={task} length={length} onLength={value => { setLength(value); setChanged(true) }}
       count={captures} waiting={uploading || waiting}/> : <>
     <div className="quick-status">
       <span>2–3 görünüşten yaklaşık şekil</span>
@@ -209,6 +207,7 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
         : <span className="auto-label"><Sparkles size={14}/>Otomatik seçim</span>}
     </div>
     <p className="scan-note">{fixed ? 'Seçtiğin görünüşler sabit. Otomatik seçim, çizdiğin sınırları korur.' :
+      singleLevel ? 'Üst ve yan görünüşler otomatik olarak doğrulanamadı. İstersen kareleri elle seçebilirsin.' :
       'Sistem uygun kareleri seçer ve modeli hazırlar. Hatalı bir bölge görürsen ilgili fotoğrafta Düzelt’e bas.'}</p>
     <div className="model-stage">
       {model.data && body && !model.error && <Suspense fallback={<div className="model-message">Önizleme açılıyor…</div>}>
@@ -263,7 +262,6 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
       </div>
       {segmented > 0 && <p className="scan-note">BiRefNet Lite · {segmented} karede nesne sınırları bu bilgisayarda ayrıldı. Gölge veya zemin çizgisi yeşil alanın içinde kalırsa Düzelt’e dokun.</p>}
       <p className="scan-note">{multi ? running ? 'Hesaplama bitince sınırları düzeltebilirsin. Yeni fotoğraf eklemek işlemi durdurur.' :
-        ai ? 'Yeşil sınırları kontrol et. Düzeltmeleri bitirince dış sınır modelini yeniden oluştur.' :
         'Yeşil çizgiyi kontrol et. Düzeltme kaydedilince hazır model yenilenir.' :
         pendingOnly ? 'Turuncu karelerin sınırını elle düzelt veya yeniden çek.' :
         'Bir görünüşe, ardından kullanacağın kareye dokun. Şu an “' + slots[slot] + '” seçili.'}</p>
@@ -276,7 +274,7 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
             <button className={multi ? '' : selected.includes(view.number) ? 'assigned' : ''}
               disabled={multi ? running : view.state !== 'ok'} onClick={() => multi ? edit(view) : select(slot, view.number)}>
               <Thumbnail id={id} view={view}/>
-              <span>#{view.number} · {!multi ? label : ai ? (view.state === 'ok' ? 'Hazır' : states[view.state]) : task.job?.depth?.includes(view.number) ? 'Derinlik'
+              <span>#{view.number} · {!multi ? label : task.job?.depth?.includes(view.number) ? 'Derinlik'
                 : task.job?.outlines?.includes(view.number) ? 'Yalnızca sınır' : task.job?.omitted?.includes(view.number) ?
                   'Eşleşmedi' : view.state === 'ok' ? 'Hazır' : states[view.state]}</span>
             </button>

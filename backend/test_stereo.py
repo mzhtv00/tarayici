@@ -9,6 +9,26 @@ import retake
 
 
 class StereoTests(unittest.TestCase):
+    def test_only_elevated_full_ring_is_reoriented(self):
+        points = np.random.default_rng(14).normal(size=(200, 3))
+
+        def frame(headings, elevations):
+            cams = []
+            for a, e in zip(np.radians(headings), np.radians(elevations)):
+                forward = np.array([-np.sin(e), np.cos(e)*np.cos(a), np.cos(e)*np.sin(a)])
+                cams.append(rc.fusion.Camera(len(cams), np.ones(4), np.vstack([np.eye(3)[:2], forward]),
+                                             np.zeros(3), np.ones((4, 4))))
+            return rc.fusion.orbit_frame(cams, points)
+
+        angles = np.arange(0, 360, 45)
+        basis, elevations = frame(angles, [45]*8)
+        np.testing.assert_allclose(basis[:, 2], [1, 0, 0], atol=1e-6)
+        np.testing.assert_allclose(elevations, 45)
+        self.assertAlmostEqual(np.linalg.det(basis), 1.)
+        self.assertIsNone(frame(angles, [45, -30]*4))
+        self.assertIsNone(frame(angles/2, [45]*8))
+        self.assertIsNone(frame(angles, [5]*8))
+
     def sample_center(self, depth):
         x = np.array([depth.shape[1] // 2])
         y = np.array([depth.shape[0] // 2])

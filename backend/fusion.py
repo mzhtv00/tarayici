@@ -299,6 +299,32 @@ def register(groups, masks, photos):
     return used + silhouettes, reference
 
 
+def orbit_frame(cameras, points):
+    """Identify a full, single-height orbit looking down on the subject."""
+    views = [c for c in cameras if c.aligned and c.depth is not None]
+    if len(views) < 6:
+        return None
+    directions = np.stack([c.rot[2] for c in views])
+    mean = directions.mean(0)
+    _, spread, axes = np.linalg.svd(directions - mean, full_matrices=False)
+    if spread[1] < .45 or spread[2] > .16 * spread[1]:
+        return None
+    up = axes[-1] if axes[-1] @ mean < 0 else -axes[-1]
+    angles = np.degrees(np.arcsin(np.clip(-directions @ up, -1., 1.)))
+    if angles.min() < 15 or angles.max() > 72 or np.ptp(angles) > 16:
+        return None
+    azimuth = np.sort(np.arctan2(directions @ axes[1], directions @ axes[0]))
+    if np.max(np.diff(np.r_[azimuth, azimuth[0]+2*np.pi])) > np.radians(105):
+        return None
+    # The cone hidden under the object can be wider than the real footprint.
+    # Align height with the orbit axis before computing horizontal dimensions.
+    xy = points @ axes[:2].T
+    long = np.linalg.eigh(np.cov(xy.T))[1][:, -1] @ axes[:2]
+    if long[1] < 0:
+        long *= -1
+    return np.stack([np.cross(long, up), long, up], axis=1), angles
+
+
 def support_plane(cameras, depths):
     # Detect a flat supporting face only when measurements span most of it.
     samples = []
@@ -332,6 +358,37 @@ def support_plane(cameras, depths):
     if best and all(np.ptp(pts[mask, :2], axis=0) > [.27, .56]):
         return np.linalg.lstsq(design[mask], pts[mask, 2], rcond=None)[0]
     return None
+
+
+def orbit_ceiling(cameras, depths, lo, resolution, shape):
+    """Bound false peaks above a single-ring scan by nearby stereo observations."""
+    layers = []
+    for c in cameras:
+        if c.number not in depths or not c.aligned:
+            continue
+        depth = depths[c.number]
+        y, x = np.nonzero(depth)
+        uv = (np.column_stack((x, y)) + .5) / depth.shape[::-1]
+        rays = np.column_stack(((uv - c.intr[2:]) / c.intr[:2], np.ones(len(x))))
+        xyz = (rays * depth[y, x, None] - c.t) @ c.rot
+        ij = np.rint((xyz-lo)[:, :2]*resolution).astype(int)
+        ok = ((ij >= 0) & (ij < shape[:2])).all(1)
+        layer = np.full(tuple(shape[:2]), -np.inf, np.float32)
+        np.maximum.at(layer, tuple(ij[ok].T), xyz[ok, 2])
+        layers.append(ndimage.maximum_filter(layer, 5))
+    if len(layers) < 3:
+        return None
+    # Require two views at comparable height, ignoring isolated outliers.
+    values = np.sort(np.stack(layers), axis=0)
+    close = np.isfinite(values[:-1]) & (values[1:] < values[:-1] + .015)
+    surface = np.where(close, values[1:], -np.inf).max(0)
+    good = np.isfinite(surface)
+    if good.sum() < .05 * np.prod(shape[:2]):
+        return None
+    # Do not extrapolate local depressions into unseen areas. Only limit
+    # the global top when a high point is corroborated over a neighborhood.
+    roof = ndimage.median_filter(surface, size=5)
+    return float(np.max(roof)) + .012 if np.isfinite(roof).any() else None
 
 
 def plane_fallback(depth, x, y, visible, measured):
@@ -523,7 +580,15 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel, gr
     return surface - normal * smooth(amount, 1)[:, None], density
 
 
-def volume(cameras, masks, corrected, points, progress, cancel, photos, resolution=232, gray_frames=None):
+def volume(cameras, masks, corrected, points, progress, cancel, photos, resolution=232, gray_frames=None, report=None):
+    orbit = orbit_frame(cameras, points)
+    if orbit is not None:
+        axes, angles = orbit
+        points = points @ axes
+        for c in cameras:
+            c.rot = c.rot @ axes
+        if report is not None:
+            report["orbitElevation"] = [round(float(angles.min())), round(float(angles.max()))]
     lo, hi = points.min(0) - .095, points.max(0) + .095
     resolution = min(resolution, int((8_500_000 / np.prod(hi - lo))**(1/3)))
     shape = np.ceil((hi - lo) * resolution).astype(int)
@@ -625,7 +690,26 @@ def volume(cameras, masks, corrected, points, progress, cancel, photos, resoluti
     stereo = measured / np.maximum(votes, .1)
     blend = np.clip((votes - .55) / 2.0, 0, .96)
     field = np.minimum(field, stereo * blend + (1 - blend) * np.minimum(.016, field))
-    field = np.minimum(field, np.clip((2.8 - outside) * .008, -.012, .016))
+    limit = 1.5 if orbit is not None else 2.8
+    field = np.minimum(field, np.clip((limit - outside) * .008, -.012, .016))
+    if orbit is not None and plane is None:
+        roof = orbit_ceiling(cameras, depths, lo, resolution, shape)
+        if roof is not None:
+            # Blend the cap into the hull rather than leaving a sharp ridge.
+            top = np.maximum(0., 1. - np.abs(field-(roof-z))/.045)
+            np.minimum(field, roof-z, out=field)
+            field -= .01125*top**2
+        # An unseen underside otherwise extends to the intersection of
+        # oblique rays. Keep the broad footprint and all supported depths.
+        area = np.count_nonzero(field > 0, axis=(0, 1))
+        supported = np.count_nonzero((votes > 1.5) & (abs(stereo) < .006), axis=(0, 1))
+        observed = np.flatnonzero(supported > .01 * area.max())
+        if len(observed) and area.max():
+            base = min(np.argmax(area >= .8*area.max()), observed[0]-2)
+            if base > 0:
+                np.minimum(field, (np.arange(shape[2])-base-.5)/resolution, out=field)
+                if report is not None:
+                    report["estimatedBase"] = True
     progress(97, "Yüzey üçgenleri hazırlanıyor")
     field = ndimage.gaussian_filter(np.clip(field, -.014, .014), 1.12)
     inside = ndimage.binary_fill_holes(field > 0)

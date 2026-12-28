@@ -18,6 +18,8 @@ type Job = {
   target?: Target
   weak: number
   weakAreaPercent?: number
+  orbitElevation?: [number, number]
+  estimatedBase?: boolean
   updated?: number
 }
 
@@ -123,8 +125,13 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
   const message = waiting ? 'Fotoğraflar alınıyor…' : count < 4 ? 'Ayrıntılı model için en az 4 fotoğraf gerekli.'
     : !job && !error ? 'Tarama kontrol ediliyor…' : error || job?.message || 'Fotoğraflar hazır.'
   return <>
+    {ready && (job.weakAreaPercent ?? 0) > 50 && <p className="scan-note" role="status">
+      <strong>Derinlik yetersiz.</strong> Yüzeyin %{job.weakAreaPercent?.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}’inde ölçüm güveni düşük.
+      {job.orbitElevation && <> Çekimler {job.orbitElevation.join('–')}° yukarıdan yapılmış.
+        {job.estimatedBase && ' Taban tahmini.'} Nesne hizasından bir tur daha çek ve tepeden birkaç kare ekle.</>}
+    </p>}
     <p className="scan-note">{ready
-      ? 'Kırmızı alanlarda derinlik ölçümü zayıf. Yeniden taramak için modelde bir noktaya dokun. Sarı halka seçimini gösterir.'
+      ? (visible ? 'Kırmızı alanlarda derinlik ölçümü zayıf.' : 'Zayıf bölgeler gizli.') + ' Yeniden taramak için modelde bir noktaya dokun. Sarı halka seçimini gösterir.'
       : 'Objenin etrafında küçük adımlarla ilerle. Her yüzeyi üst üste binen açılardan göster. Çekim bitince tüm fotoğrafları birlikte işle.'}</p>
     <div className="model-stage">
       {ready ? <>
