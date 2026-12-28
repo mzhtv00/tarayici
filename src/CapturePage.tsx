@@ -289,8 +289,8 @@ export function CapturePage() {
         <input type="file" accept="image/jpeg,image/png,image/webp" disabled={pending > 0}
           onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void shoot(false, file) }}/>
       </label>}
-      {isObject && !auto && pending === 0 && !!session.captures &&
-        <a className="session-code" href={'/#' + id}>Modeli aç ve düzelt ↗</a>}
+      {session && !auto && pending === 0 && !!session.captures &&
+        <a className="session-code" href={'/#' + id}>{isObject ? 'Modeli aç ve düzelt' : 'Kenarları düzenle ve önizle'} ↗</a>}
     </div>
   </main>
 }

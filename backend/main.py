@@ -28,9 +28,11 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
 if __package__:
+    from .scanpage import monochrome, portrait_scan, rectify, paper_outline, warp_page, portrait_turns
     from . import objects, reconstruction, retake, reading
     from .mesh import build_stl, rescale_stl
 else:
+    from scanpage import monochrome, portrait_scan, rectify, paper_outline, warp_page, portrait_turns
     import objects
     import reconstruction
     import retake
@@ -53,7 +55,8 @@ class NewSession(BaseModel):
 
 def new_session(folder: Path, kind: str) -> dict:
     return {"id": folder.name, "kind": kind, "folder": folder, "files": [],
-            "views": [], "lock": threading.RLock(), "ocr_lock": threading.Lock(), "status": "capturing"}
+            "views": [], "crops": {}, "crop_revision": 0, "lock": threading.RLock(),
+            "ocr_lock": threading.Lock(), "status": "capturing"}
 
 
 def save_views(session: dict) -> None:
@@ -71,7 +74,7 @@ def public_session(session: dict) -> dict:
         usable = [r for r in session["views"] if r["state"] == "ok" or r.get("correction")]
         sectors = {r["sector"] for r in usable if r.get("sector") is not None}
         return {"id": session["id"], "kind": session["kind"], "captures": len(session["files"]),
-                "revision": sum(r.get("revision", 0) for r in session["views"]),
+                "revision": session["crop_revision"] + sum(r.get("revision", 0) for r in session["views"]),
                 "usable": len(usable), "sectors": sorted(sectors, key=int), "status": session["status"]}
 
 
@@ -112,6 +115,15 @@ def get_session(session_id: str) -> dict:
         folder = UPLOAD_ROOT / key
         manifest = folder / "views.json"
         if not manifest.is_file():
+            # Reopen saved document captures after a service restart.
+            pages = sorted(folder.glob("[0-9][0-9][0-9][0-9].jpg"))
+            if pages and all(p.name == f"{i:04d}.jpg" for i,p in enumerate(pages,1)):
+                session = new_session(folder, "document")
+                session["files"] = pages
+                saved = folder / "crops.json"
+                if saved.is_file():
+                    session.update(json.loads(saved.read_text(encoding="utf8")))
+                return sessions.setdefault(key, session)
             raise HTTPException(404, "Oturum bulunamadı. Bilgisayarda yeni bir oturum aç.")
         session = new_session(folder, "object")
         session["views"] = json.loads(manifest.read_text(encoding="utf-8"))
@@ -468,30 +480,6 @@ def make_model(session_id: str, selection: ModelRequest, remember: bool = True):
                     headers={"Content-Disposition": f'attachment; filename="obje-{session_id[:8]}.stl"'})
 
 
-def rectify(image: np.ndarray) -> np.ndarray:
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blurred, 45, 140)
-    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    contours = sorted(contours, key=cv2.contourArea, reverse=True)[:8]
-    corners = None
-    for contour in contours:
-        perimeter = cv2.arcLength(contour, True)
-        approx = cv2.approxPolyDP(contour, 0.02 * perimeter, True)
-        if len(approx) == 4 and cv2.contourArea(approx) > image.shape[0] * image.shape[1] * 0.12:
-            corners = approx.reshape(4, 2).astype("float32")
-            break
-    if corners is None:
-        return image
-    sums, diffs = corners.sum(axis=1), np.diff(corners, axis=1).ravel()
-    ordered = np.array([corners[np.argmin(sums)], corners[np.argmin(diffs)], corners[np.argmax(sums)], corners[np.argmax(diffs)]], dtype="float32")
-    tl, tr, br, bl = ordered
-    width = int(max(np.linalg.norm(br - bl), np.linalg.norm(tr - tl)))
-    height = int(max(np.linalg.norm(tr - br), np.linalg.norm(tl - bl)))
-    if width < 100 or height < 100:
-        return image
-    target = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype="float32")
-    return cv2.warpPerspective(image, cv2.getPerspectiveTransform(ordered, target), (width, height))
 
 
 def run_ocr(session: dict, mode=None, corrections=None) -> None:
@@ -517,7 +505,8 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             if image is None:
                 raise HTTPException(422, f"Page {index} could not be opened")
             if corrections is None:
-                gray, words, info = reading.read_page(rectify(image), tesseract, language, mode)
+                page, turns = crop_page(image, session["crops"].get(str(index)))
+                gray, words, info = reading.read_page(page, tesseract, language, mode, turns=turns)
             else:
                 prior = session["readings"][index-1]
                 value = corrections[index-1]
@@ -529,7 +518,7 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             readings.append(info)
             input_path = temp_root / f"page-{index:04d}.png"
             if words:
-                cv2.imwrite(str(input_path), gray)
+                cv2.imwrite(str(input_path), monochrome(gray))
             ocr_pages.append((input_path, words, gray.shape[1] if words else 0, gray.shape[0] if words else 0))
 
         output = io.BytesIO()
@@ -545,24 +534,31 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             font_name = "ScanOCRUnicode"
             if font_name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(TTFont(font_name, str(font_path)))
+        body_font = font_name
+        mono_path = next((p for p in (Path("C:/Windows/Fonts/consola.ttf"),
+                          Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf")) if p.is_file()), None)
+        if mono_path and "ScanMono" not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont("ScanMono", str(mono_path)))
         for info, (input_path, words, image_w, image_h) in zip(readings, ocr_pages):
+            font_name = "ScanMono" if mono_path and info["kind"] == "Kod" else body_font
             if not words:
                 # A vision model has no reliable word boxes. Typeset selectable text.
                 y = page_h - 36
                 pdf.setFont(font_name, 10)
                 for line in info["text"].expandtabs(4).splitlines():
                     start, width = 0, 0
+                    indent = min(150, pdfmetrics.stringWidth(line[:len(line)-len(line.lstrip())],font_name,10))
                     for pos, char in enumerate(line):
                         advance = pdfmetrics.stringWidth(char, font_name, 10)
                         if width + advance > page_w - 64:
-                            pdf.drawString(32, y, line[start:pos])
-                            start, width, y = pos, 0, y - 14
+                            pdf.drawString(32 + (indent if start else 0), y, line[start:pos])
+                            start, width, y = pos, indent, y - 14
                             if y < 32:
                                 pdf.showPage()
                                 pdf.setFont(font_name, 10)
                                 y = page_h - 36
                         width += advance
-                    pdf.drawString(32, y, line[start:])
+                    pdf.drawString(32 + (indent if start else 0), y, line[start:])
                     y -= 14
                     if y < 32:
                         pdf.showPage()
@@ -601,7 +597,7 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             paragraph = word.add_paragraph()
             info = readings[index]
             weak = set(info["uncertain"])
-            for token in re.findall(r"\s+|\S+", text or "Bu sayfada okunabilir metin algılanamadı."):
+            for token in re.findall(r"\s+|\S+", text.expandtabs(4) or "Bu sayfada okunabilir metin algılanamadı."):
                 run = paragraph.add_run(token)
                 if info["kind"] == "Kod":
                     run.font.name = "Consolas"
@@ -634,6 +630,129 @@ def source_page(session_id: str, number: int):
             raise HTTPException(404, "Sayfa bulunamadı.")
         return FileResponse(session["files"][number-1], media_type="image/jpeg",
                             headers={"Cache-Control": "private, no-store"})
+
+
+class PageCrop(BaseModel):
+    corners: list[tuple[float, float]] | None = Field(default=None, min_length=4, max_length=4)
+    turns: int | None = Field(default=None, ge=0, le=3)
+    revision: int = Field(ge=0)
+
+
+def crop_source(session_id, number):
+    session = get_session(session_id)
+    with session["lock"]:
+        if session["kind"] != "document" or not 1 <= number <= len(session["files"]):
+            raise HTTPException(404, "Sayfa bulunamadı.")
+        path = session["files"][number-1]
+    image = cv2.imread(str(path))
+    if image is None:
+        raise HTTPException(422, "Sayfa açılamadı.")
+    return session, image
+
+
+def crop_page(image, settings):
+    settings = settings or {}
+    points = settings.get("corners")
+    if points is None:
+        return rectify(image), settings.get("turns")
+    unit = np.array(points, dtype=np.float32)
+    if not np.isfinite(unit).all() or np.any(unit < 0) or np.any(unit > 1):
+        raise HTTPException(422, "Köşeler fotoğrafın içinde olmalı.")
+    h,w = image.shape[:2]
+    quad = unit * np.float32([w-1,h-1])
+    if (not cv2.isContourConvex(quad) or cv2.contourArea(quad, oriented=True)<.01*w*h
+            or np.min(np.linalg.norm(quad-np.roll(quad,1,axis=0),axis=1))<32):
+        raise HTTPException(422, "Köşeler kesişmemeli veya birbirine çok yakın olmamalı.")
+    return warp_page(image,quad), settings.get("turns")
+
+
+@app.get("/api/sessions/{session_id}/pages/{number}/crop")
+def crop_info(session_id: str, number: int):
+    session,image = crop_source(session_id,number)
+    outline = paper_outline(image)
+    h,w = image.shape[:2]
+    if outline is None:
+        corners = [[0,0],[1,0],[1,1],[0,1]]
+        page = image
+    else:
+        corners = np.clip(outline[0]/[w-1,h-1],0,1).tolist()
+        page = warp_page(image,*outline)
+    auto = portrait_turns(monochrome(page,clean_corners=True))
+    with session["lock"]:
+        return dict(automatic=corners, detected=outline is not None, autoTurns=auto,
+                    saved=session["crops"].get(str(number)),revision=session["crop_revision"])
+
+
+@app.post("/api/sessions/{session_id}/pages/{number}/preview")
+def crop_preview(session_id: str, number: int, crop: PageCrop):
+    _,image = crop_source(session_id,number)
+    page,turns = crop_page(image,crop.model_dump())
+    preview = portrait_scan(page,turns)
+    scale = min(1.,1200/max(preview.shape))
+    if scale < 1:
+        preview = cv2.resize(preview,None,fx=scale,fy=scale,interpolation=cv2.INTER_AREA)
+    return Response(cv2.imencode(".png",preview)[1].tobytes(),media_type="image/png",
+                    headers={"Cache-Control":"private, no-store"})
+
+
+@app.put("/api/sessions/{session_id}/pages/{number}/crop")
+def save_crop(session_id: str, number: int, crop: PageCrop):
+    session,image = crop_source(session_id,number)
+    settings = crop.model_dump(exclude={"revision"})
+    crop_page(image,settings)
+    with session["ocr_lock"], session["lock"]:
+        if session["crop_revision"] != crop.revision:
+            raise HTTPException(409, "Sayfa başka bir cihazda değişti. Yeniden yükle.")
+        crops = session["crops"].copy()
+        if crop.corners is None and crop.turns is None:
+            crops.pop(str(number),None)
+        else:
+            crops[str(number)] = settings
+        saved = dict(crops=crops,crop_revision=crop.revision+1)
+        tmp = session["folder"] / "crops.tmp"
+        tmp.write_text(json.dumps(saved),encoding="utf8")
+        tmp.replace(session["folder"] / "crops.json")
+        session.update(saved,ocr_ready=False,ocr_token=None,status="capturing")
+        return {"revision":session["crop_revision"]}
+
+
+@app.get("/api/sessions/{session_id}/image-pdf")
+def image_pdf(session_id: str):
+    """Export upright black-and-white pages without transcription."""
+    session = get_session(session_id)
+    with session["lock"]:
+        if session["kind"] != "document" or not session["files"]:
+            raise HTTPException(400, "Önce belge oturumuna bir sayfa ekle.")
+        pages = tuple(session["files"])
+        crops = session["crops"]
+    output = io.BytesIO()
+    pdf = canvas.Canvas(output, pageCompression=1)
+    uncropped = []
+    for number, path in enumerate(pages, 1):
+        image = cv2.imread(str(path))
+        if image is None:
+            raise HTTPException(422, f"{number}. sayfa açılamadı.")
+        page, turns = crop_page(image, crops.get(str(number)))
+        if page is image:
+            uncropped.append(str(number))
+        page = portrait_scan(page, turns)
+        source = ImageReader(Image.fromarray(page))
+        height, width = page.shape[:2]
+        scale = max(A4) / max(width, height)
+        size = (width * scale, height * scale)
+        margin = 12
+        pdf.setPageSize((size[0]+2*margin, size[1]+2*margin))
+        pdf.drawImage(source, margin, margin, *size)
+        pdf.showPage()
+    pdf.save()
+    with session["lock"]:
+        if tuple(session["files"]) != pages or crops is not session["crops"]:
+            raise HTTPException(409, "PDF hazırlanırken sayfalar değişti. Tekrar indir.")
+    return Response(output.getvalue(), media_type="application/pdf", headers={
+        "Content-Disposition": f'attachment; filename="belge-{session_id[:8]}.pdf"',
+        "Cache-Control": "private, no-store",
+        "X-Uncropped-Pages": ",".join(uncropped),
+    })
 
 
 class Review(BaseModel):

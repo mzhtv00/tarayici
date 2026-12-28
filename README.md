@@ -11,6 +11,15 @@ Telefondan veya bilgisayardan belgeyi aranabilir PDF, Word ve metne dönüştür
 - **Docker Compose:** web ve API'yi tek komutla başlatma.
 - **QR kod:** telefon tarayıcısını aynı tarama oturumuna bağlama.
 
+## Belge çıktısı
+
+Fotoğraf yüklendiğinde orijinal fotoğrafın üzerinde dört köşe ve yanında siyah-beyaz önizleme görünür. Köşeleri sürükle veya klavyeden ok tuşlarını kullan. Sayfayı sağa ya da sola 90° döndürüp **Uygula** ile kaydet. Çok sayfalı belgelerde her sayfayı ayrı düzenleyebilirsin. **Vazgeç** son kayda döner. **Otomatiğe dön** algılanan köşeleri yeniden seçer. Kırpmayı kaydetmek belgenin önceki metin düzenlemelerini sıfırlar. Önce kenarları kontrol et, sonra metni tanıt.
+
+Belge oturumunda sayfaları yükle veya telefonla çek. İki seçenek arasında geçiş yapmak için tekrar yükleme gerekmez.
+
+- **Siyah-beyaz PDF** seçeneği kenarları algılar, yatay fotoğrafları dikey çevirir ve sayfaları siyah-beyaz olarak çekim sırasıyla kaydeder. Kenarları bulunamayan sayfalar tam olarak kaydedilir. OCR veya Ollama gerekli değildir. Yatay çekimlerde dönüş yönü yazının sayfadaki dağılımından tahmin edilir.
+- **Yapay zekâ ile metne dönüştür** seçeneğinde **Metni tanı ve incele** düğmesine bas. Dilersen **Metni düzenle** ile değişiklik yapıp kaydet. PDF veya Word (DOCX) çıktısını indir. Tanıma %100 doğru olmayabilir. Sonucu kaynak görselle karşılaştır.
+
 ## El yazısı ve kaynak kod
 
 Windows'ta Ollama'yı aç. `ollama list` çıktısında `qwen3.5:4b` yoksa bir defa `ollama pull qwen3.5:4b` çalıştır. Docker Desktop, Windows'taki Ollama'ya `host.docker.internal:11434` üzerinden bağlanır. Docker dışında varsayılan adres `127.0.0.1:11434`. Yerel görsel modeli `OCR_MODEL` ile seçebilirsin.
@@ -21,7 +30,9 @@ Sistem her sayfanın içeriğini sınıflandırır. Görsel model kullanıldığ
 
 Şüpheli metinler ve kod için iki ek görüntü okuması karşılaştırılır. İki okuma da aynı tek karakter farkını gösterirse ve ilk okuma düşük güvenliyse görsel olarak benzer karakterler düzeltilebilir. Bu aşamada kodda doğrulanan adın başka bir yerde geçmesi gerekir.
 
-El yazısı kodda ayrıca yakın okuma yapılır. Tırnak içindeki ifadelerde en az üç farklı Türkçe sözcük tanınırsa Tesseract sözlüğü tek harf farkı olan adaylar önerir. Tek geçen mesaj sözcükleri ve tekrarlanan şüpheli adlar için iki görsel okuma aynı adayı seçerse düzeltme uygulanır. Bazı C++ üye fonksiyonlarının adları iki ayrı kırpımda aday gösterilmeden tekrar okunur. Sayfa sonunda aynı hizadaki iki komutun arasına tek başına kapanış işaretleri girmişse sistem fotoğrafta bu komutların altındaki bağımsız işaretleri sayar. En az iki yakın okuma komutların art arda olduğunu doğrularsa ve işaret sayısı tutarlıysa sıra düzeltilir. Bu adım en fazla bir fazla okunan kapanışı kaldırabilir. Sözdizimine bakarak parantez eklemez. İlk okuma satır sırasını karıştırabilir ve yakın okuma özgün adları yanlış yorumlayabilir. Kodu kullanmadan önce değişiklikleri fotoğrafla karşılaştır. İlk okumaya inceleme ekranından dönebilirsin. Oturum bağlantısı kaynak görsellere erişim sağlar.
+El yazısı kodda ayrıca yakın okuma yapılır. Tırnak içindeki ifadelerde en az üç farklı Türkçe sözcük tanınırsa Tesseract sözlüğü tek harf farkı olan adaylar önerir. Tek geçen mesaj sözcükleri ve tekrarlanan şüpheli adlar için iki görsel okuma aynı adayı seçerse düzeltme uygulanır. Bazı C++ üye fonksiyonlarının adları iki ayrı kırpımda aday gösterilmeden tekrar okunur. Sayfa sonunda aynı hizadaki iki komutun arasına tek başına kapanış işaretleri girmişse sistem fotoğrafta bu komutların altındaki bağımsız işaretleri sayar. En az iki yakın okuma komutların art arda olduğunu doğrularsa ve işaret sayısı tutarlıysa sıra düzeltilir. Bu adım en fazla bir fazla okunan kapanışı kaldırabilir. Sözdizimine bakarak parantez eklemez. İlk okuma satır sırasını karıştırabilir ve yakın okuma özgün adları yanlış yorumlayabilir. Kodu kullanmadan önce değişiklikleri fotoğrafla karşılaştır. Oturum bağlantısı kaynak görsellere erişim sağlar.
+
+Türkçe el yazısı kodda düşük güvenle okunan birleşik bir adın ilk sözcüğü tırnak içinde de geçiyorsa ilgili satırlar bir arada yeniden okunur. İki görünüm aynı harfi desteklerse ve oluşacak ad kodda zaten geçmiyorsa ilk harf düzeltilebilir. Bu işlem yalnızca bir karakteri değiştirir. Tanıma kesin değildir, özellikle özgün isimlerde kaynak görselle karşılaştırma önerilir.
 
 Sarı işaretler kontrol önerisidir. İşaretlenmemiş bölümlerde de eksik veya eklenmiş satırlar olabilir. Kaynak kodda operatörleri, değişkenleri ve parantezleri asıl sayfayla karşılaştır. **Metni düzelt** ile düzenleyip kaydet ve çıktıları indir. Sayfa eklendiğinde metin yeniden tanınacağı için düzeltmeleri tüm sayfaları ekledikten sonra yap.
 
@@ -66,6 +77,8 @@ Yüzey ayrıntısı için aynı bölgenin birden fazla açıdan görünmesi gere
 Obje oturumunu tekrar açmak için masaüstündeki adresi `#` sonrasındaki kimlikle birlikte sakla. Dosyalar, algılama sonuçları ve son STL seçimleri `backend/uploads` altında saklanır. Oturum bağlantısı fotoğraflara erişim sağlar.
 
 ## Çalıştırma
+
+Windows’ta Docker imajları önceden oluşturulduysa proje dizininde PowerShell ile `.\sunum.ps1` çalıştır. Bu komut yerel GPU sürümünü yeniden derlemeden başlatır ve API, OCR modeli ve ekran kartını kontrol eder. Önceden oluşturulmuş CPU imajları için `.\sunum.ps1 -Cpu` kullan. Kod değişikliklerinden sonra önce ilgili Docker imajlarını yeniden oluştur. Bilgisayarda http://localhost:8080 üzerinden dosya yükleyebilirsin. Telefonla canlı çekim için bilgisayarda HTTPS adresini aç.
 
 Docker ile:
 

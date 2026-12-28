@@ -119,8 +119,11 @@ def writing_style(image):
         return None
 
 
-def read_page(image, exe, lang, mode):
-    image, angle = orient(image, exe, lang)
+def read_page(image, exe, lang, mode, turns=None):
+    if turns is None:
+        image, angle = orient(image, exe, lang)
+    else:
+        image, angle = np.ascontiguousarray(np.rot90(image,-turns)), turns*90
     gray = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8)).apply(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
     words = recognize(gray, exe, lang, 3)
     groups = {}

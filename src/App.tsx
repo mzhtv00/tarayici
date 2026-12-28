@@ -103,6 +103,7 @@ function App() {
   const origin = window.location.protocol === 'https:' ? window.location.origin
     : import.meta.env.VITE_PUBLIC_APP_URL || window.location.origin
   const phoneUrl = session ? origin + '/capture/' + session.id : ''
+  const localOnly = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]'].includes(new URL(origin, location.href).hostname)
 
   return <main className="shell">
     <header className="topbar">
@@ -113,7 +114,7 @@ function App() {
     </header>
     {!session && <section className="hero">
       <div className="eyebrow"><span/> DİJİTAL TARAMA STÜDYOSU</div>
-      <h1>Gerçeği yakala.<br/><em>Dosyana dönüştür.</em></h1>
+      <h1>Tara ve<br/><em>Dönüştür.</em></h1>
         <p className="hero-copy">Belgedeki metni çıkar veya objenin fotoğraflarından bir STL modeli oluştur.</p>
     </section>}
     {session && <h1 className="scan-title">{session.kind === 'object' ? '3D obje taraması' : 'Belge taraması'}</h1>}
@@ -123,7 +124,7 @@ function App() {
         <div className="section-label">01 <span>NE TARAMAK İSTİYORSUN?</span></div>
         <button className={'mode-card ' + (kind === 'document' ? 'selected' : '')} onClick={() => setKind('document')}>
           <span className="mode-icon doc"><FileText size={20}/></span>
-          <span className="mode-text"><b>Belge tara</b><small>Metni tanı, PDF veya Word oluştur</small></span><span className="radio"/>
+          <span className="mode-text"><b>Belge tara</b><small>Görüntü PDF’i veya düzenlenebilir metin</small></span><span className="radio"/>
         </button>
         <button className={'mode-card ' + (kind === 'object' ? 'selected' : '')} onClick={() => setKind('object')}>
           <span className="mode-icon obj"><Box size={20}/></span>
@@ -137,7 +138,12 @@ function App() {
       <div className="capture-column">
         <div className="section-label">02 <span>TELEFONUNU BAĞLA</span></div>
         <div className={'phone-panel ' + (session ? 'active' : '')}>
-          {session ? <>
+          {session && localOnly ? <>
+            <QrCode size={38} aria-hidden="true"/>
+            <b className="qr-title">Bu adres yalnızca bu cihazda çalışır</b>
+            <p className="qr-sub">Telefon için uygulamayı bilgisayarda HTTPS bağlantısından aç. QR kod burada görünecek.</p>
+            <a className="session-code" href={'/capture/' + session.id} target="_blank" rel="noreferrer">Bu cihazda kamerayı aç ↗</a>
+          </> : session ? <>
             <div className="qr-wrap"><QRCodeSVG value={phoneUrl} size={168} level="M" marginSize={4}/></div>
             <b className="qr-title">Kameranı bağla</b>
             <span className="qr-sub">{phoneUrl.startsWith('https:') ? 'Telefon kameranla okut' : 'Yerel ağ · canlı kamera için HTTPS gerekir'}</span>
@@ -155,8 +161,8 @@ function App() {
         <div className="section-label">03 <span>{session.kind === 'object' ? 'OBJE FOTOĞRAFLARI' : 'BELGE SAYFALARI'}</span></div>
         <p aria-live="polite">{session.kind === 'object' ? session.captures + ' fotoğraf · ' + (session.captures - session.usable) + ' ön kontrol uyarısı' : session.captures + ' sayfa'}</p>
       </div>
-      {session.kind === 'document' && session.captures > 0 &&
-        <DocumentReview key={session.id + session.captures} id={session.id}/>} 
+      {session.kind === 'document' &&
+        <DocumentReview key={session.id} id={session.id} count={session.captures} uploading={busy} revision={session.revision ?? 0}/>}
       <label className="upload-button"><Upload size={16}/> Görsel seç
         <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={busy}
           onChange={e => { setFiles(Array.from(e.target.files ?? [])); e.target.value = '' }}/>

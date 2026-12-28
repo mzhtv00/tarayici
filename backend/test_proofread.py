@@ -1,13 +1,43 @@
 import unittest
-from backend.classify import classify, diagnostics
-from backend.proofread import compare
-from backend.handwriting import confirm_words, confirm_tail, tail_geometry
-from backend.handwriting import check_insertion, check_repeated_call, recover_gap, check_last_row
+from unittest.mock import patch
+if __package__:
+    from . import handwriting
+    from .classify import classify, diagnostics
+    from .proofread import compare
+    from .handwriting import confirm_initials, confirm_words, confirm_tail, tail_geometry
+    from .handwriting import check_insertion, check_repeated_call, recover_gap, check_last_row
+else:
+    import handwriting
+    from classify import classify, diagnostics
+    from proofread import compare
+    from handwriting import confirm_initials, confirm_words, confirm_tail, tail_geometry
+    from handwriting import check_insertion, check_repeated_call, recover_gap, check_last_row
 import cv2
 import numpy as np
 
 
 class Tests(unittest.TestCase):
+    def test_repeated_initial_needs_independent_confirmation(self):
+        page = np.full((400,500,3),255,np.uint8)
+        source = ('class DalemKutusu {\n\tDalemKutusu(int fiyat, int adet, int kitap);\n'
+                  '    string label() { return "Dalem"; }\n};')
+        lexicon = {"kalem","fiyat","adet","kitap"}
+        def check(text, answers, weak=("DalemKutusu",)):
+            votes = iter(answers)
+            with patch.object(handwriting, "margin_centres",
+                       return_value=np.array([50,150,250,350])):
+                return confirm_initials(page,text,weak,lexicon,
+                                        lambda _: {"response":next(votes)})
+        self.assertEqual(check(source,["Kalem","Kalem"]),source.replace("Dalem","Kalem"))
+        self.assertEqual(check(source,["Kalem","Dalem"]),source)
+        self.assertEqual(check(source,["?"]),source)
+        self.assertEqual(check(source,[],()),source)
+        collision = source.replace("};","}; KalemKutusu copy;")
+        self.assertEqual(check(collision,["Kalem","Kalem"]),collision)
+        self.assertEqual(check(source,["Kalem();"]),source)
+        note = source.replace("class ", "// class ")
+        self.assertEqual(check(note,[]),note)
+
     def test_interior_gap_only(self):
         src = "read(data)\nwrite(data)"
         scan = "read(data)\nvalue++\nwrite(data)"

@@ -1,5 +1,21 @@
 # Belge tarama test sonuçları
 
+## Satır konumları ve el yazısı düzeltmeleri
+
+41 farklı görselin ilk OCR çıktıları sabit tutuldu. Yerel Docker servisiyle görsel kontrol adımları yeniden çalıştırıldı. Her görselin metni, uygulamaya verilmeyen bir kontrol metniyle karşılaştırıldı. Son 30 görselin referansları [gopika13 veri kümesinden](https://huggingface.co/datasets/gopika13/handwritten_code_dataset/blob/main/dataset.json) alındı. Görsellerin dosya özetleri birbirinden farklı. Yazar sayısı bilinmiyor.
+
+| Grup | Görsel | Ham karakter farkı | Tüm boşluklar çıkarılınca | Ham farkı azalan / aynı / artan |
+|---|---:|---:|---:|---:|
+| Önceki geliştirme örnekleri | 11 | 357 → 245 | 87 → 34 | 6 / 5 / 0 |
+| Yeni geliştirme örnekleri | 20 | 2631 → 2446 | 945 → 945 | 2 / 18 / 0 |
+| Son kontrol grubu | 10 | 2040 → 1876 | 908 → 908 | 4 / 6 / 0 |
+
+İlk 20 yeni sayfada ilk değişiklikler tek başına fark yaratmadı. Bu sonuçlar incelendikten sonra sık yazılmış kodlar için ikinci bir girinti kontrolü geliştirildi. Son 10 görselde ara sürüm ile bu ek kontrol karşılaştırıldı. Bu gruptaki sonuçlar ek kontrol tamamlanana kadar incelenmedi. Başlangıç sürümleri farklı olduğu için grupların sonuçları tek yüzdeye dönüştürülmedi.
+
+Yeni 30 sayfada değişen metinler yalnızca satır başındaki boşluklarda farklı. İçerik hataları sürüyor. Önceki 11 örnekte iki satır arası ekleme, bir karalanmış taslak, mürekkepte birleşen harf ve girintilerde iyileşme görüldü. Tek tam eşleşme çizgili kâğıttaki kısa Java örneğiydi. Ham metin uzaklığı büyük ölçüde satır sonları ve sekmelerden etkilenir. Üstü çizili satırlar, açıklamalar ve kod hataları görsellerde ve etiketlerde her zaman aynı değil. Test kodu çalıştırmaz.
+
+Yerel test çıktıları `backend/uploads/real-ocr` altında bulunur. `python scripts/ocr_replay.py backend/uploads/real-ocr` kayıtlı başlangıç metinlerini ilgili kontrol adımlarından geçirir. `python scripts/ocr_report.py backend/uploads/real-ocr --expanded` yan yana karşılaştırmayı `karsilastirma.html` olarak üretir. Özel fotoğraflar bu raporda yer almaz.
+
 ## Gerçek el yazısı kod örnekleri
 
 Docker GPU servisinde 11 görselin her biri yeni oturumda yüklenip OCR önizleme API’sinden geçirildi. İlk 9 görselde başlangıç ve son sürüm karşılaştırıldı. Geliştirme sırasında kullanılan bu örneklerde 1413 referans karakteri üzerinden toplam Levenshtein uzaklığı 369’dan 300’e indi. Tüm boşluklar kaldırıldığında 134’ten 75’e düştü. Bu ikinci ölçüm girintileri ve dizgilerdeki boşlukları saklar. Ham ölçümde bir sekme ve dört boşluk farklı sayılır. Hiçbir örnek ham metinde birebir eşleşmedi.
