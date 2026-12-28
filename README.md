@@ -15,6 +15,8 @@ Telefondan veya bilgisayardan belgeyi aranabilir PDF, Word ve metne dönüştür
 
 Fotoğraf yüklendiğinde orijinal fotoğrafın üzerinde dört köşe ve yanında siyah-beyaz önizleme görünür. Köşeleri sürükle veya klavyeden ok tuşlarını kullan. Sayfayı sağa ya da sola 90° döndürüp **Uygula** ile kaydet. Çok sayfalı belgelerde her sayfayı ayrı düzenleyebilirsin. **Vazgeç** son kayda döner. **Otomatiğe dön** algılanan köşeleri yeniden seçer. Kırpmayı kaydetmek belgenin önceki metin düzenlemelerini sıfırlar. Önce kenarları kontrol et, sonra metni tanıt.
 
+Telefonda **Galeriden fotoğraf seç** ile belge ve 3D tarama oturumlarına birden fazla fotoğraf ekleyebilirsin. Fotoğraflar galerinin verdiği sırayla yüklenir. Yükleme kesilirse **Kalanları yükle** ile devam edebilirsin. Modelde seçili tek bir bölgeyi düzeltirken bir fotoğraf seçilir.
+
 Belge oturumunda sayfaları yükle veya telefonla çek. İki seçenek arasında geçiş yapmak için tekrar yükleme gerekmez.
 
 - **Siyah-beyaz PDF** seçeneği kenarları algılar, yatay fotoğrafları dikey çevirir ve sayfaları siyah-beyaz olarak çekim sırasıyla kaydeder. Kenarları bulunamayan sayfalar tam olarak kaydedilir. OCR veya Ollama gerekli değildir. Yatay çekimlerde dönüş yönü yazının sayfadaki dağılımından tahmin edilir.

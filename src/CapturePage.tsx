@@ -5,6 +5,7 @@ import { Region, retake, type Target } from './Region'
 import { Outline } from './ObjectPanel'
 
 type Pose = { yaw: number; elevation: number; time: number }
+type GalleryBatch = { files: File[]; uploaded: number; review: number }
 
 function cameraPose(event: DeviceOrientationEvent): Pose | null {
   const { alpha, beta, gamma } = event
@@ -48,6 +49,8 @@ export function CapturePage() {
   const [aspect, setAspect] = useState(0)
   const [message, setMessage] = useState('Oturum açılıyor…')
   const [pending, setPending] = useState(0)
+  const [batch, setBatch] = useState<GalleryBatch | null>(null)
+  const galleryBusy = batch !== null
   const [opening, setOpening] = useState(false)
   const [connectionFailed, setConnectionFailed] = useState(false)
   const [attempt, retry] = useState(0)
@@ -168,7 +171,7 @@ export function CapturePage() {
   }
 
   const shoot = async (automatic: boolean, file?: File) => {
-    if (!session || inFlight.current >= (isObject && !target ? 2 : 1) || (!file && !video.current)) return
+    if (!session || galleryBusy || inFlight.current >= (isObject && !target ? 2 : 1) || (!file && !video.current)) return
     const p = pose.current
     let sector = 'upload'
     if (isObject && angle !== 'sensor') sector = angle
@@ -199,8 +202,34 @@ export function CapturePage() {
   const shootRef = useRef(shoot)
   useEffect(() => { shootRef.current = shoot })
 
+  async function uploadGallery({ files, uploaded, review }: GalleryBatch) {
+    if (!session || !files.length || inFlight.current || target) return
+    setAuto(false)
+    setDetection(null)
+    setBatch({ files, uploaded, review })
+    setPending(++inFlight.current)
+    let index = uploaded
+    try {
+      // Send one at a time so page order is stable and only one bitmap is decoded.
+      for (; index < files.length; index++) {
+        const file = files[index]
+        setMessage(`${index + 1} / ${files.length} · Fotoğraf yükleniyor…`)
+        const next = await capture(id, isObject ? await compact(file) : file)
+        setSession(newer(next))
+        if (next.view && next.view.state !== 'ok') review++
+      }
+      setBatch(null)
+      setMessage(`${files.length} fotoğraf yüklendi.` + (review ? ` ${review} kareyi kontrol et.` : ''))
+    } catch (error) {
+      setBatch({ files, uploaded: index, review })
+      setMessage(`${files[index].name} yüklenemedi. ${(error as Error).message}`)
+    } finally {
+      setPending(--inFlight.current)
+    }
+  }
+
   useEffect(() => {
-    if (!stream || !isObject || !aspect || target) return
+    if (!stream || !isObject || !aspect || target || galleryBusy) return
     let stopped = false, timer = 0, lastShot = 0
     let last: Detection | null = null
     const observe = async () => {
@@ -236,7 +265,7 @@ export function CapturePage() {
     }
     void observe()
     return () => { stopped = true; window.clearTimeout(timer) }
-  }, [id, stream, isObject, aspect, auto, !!target])
+  }, [id, stream, isObject, aspect, auto, !!target, galleryBusy])
 
   const direction = angle === 'sensor' ? sensorAngle : angle
   const nextSector = session && Array.from({ length: 24 }, (_, i) => ((i % 8) * 3 + [1, 2, 0][Math.floor(i / 8)]))
@@ -259,17 +288,23 @@ export function CapturePage() {
           }}/>
           {isObject && detection?.outline ? <Outline detection={detection}/> : <div className="camera-frame"><i/><i/><i/><i/></div>}
         </div>
-        <button className="flip-button" onClick={() => start(facing === 'user' ? 'environment' : 'user')} aria-label="Kamerayı değiştir"><RotateCcw size={18}/></button>
-        {isObject && !target && <span className="live-guide">{offline ? 'Önizleme gecikti. Tekrar bağlanılıyor…' :
+        <button className="flip-button" disabled={galleryBusy} onClick={() => start(facing === 'user' ? 'environment' : 'user')} aria-label="Kamerayı değiştir"><RotateCcw size={18}/></button>
+        {isObject && !target && !galleryBusy && <span className="live-guide">{offline ? 'Önizleme gecikti. Tekrar bağlanılıyor…' :
           detection ? states[detection.state] : 'Obje aranıyor…'}</span>}
       </> : <div className="camera-empty"><Camera size={36}/><span>{opening ? 'Kamera açılıyor…' : 'Telefon kamerası'}</span></div>}
     </div>}
     <div className="capture-info">
       {session && <div className="live"><i/>{isObject ? session.usable + ' kullanılabilir · ' + session.captures + ' fotoğraf' : session.captures + ' sayfa'}
-        {pending > 0 && ' · ' + pending + ' gönderiliyor'}</div>}
+        {pending > 0 && !galleryBusy && ' · ' + pending + ' gönderiliyor'}</div>}
       {target && <Region path={path} target={target}/>}
       <b role="status">{message}</b>
-      <div className="camera-controls">
+      {batch ? pending === 0 && <div className="camera-controls">
+        {!target && <button className="primary" onClick={() => uploadGallery(batch)}>Kalanları yükle ({batch.files.length - batch.uploaded})</button>}
+        <button className="upload-button" onClick={() => {
+          setBatch(null)
+          setMessage('Yüklenen fotoğraflar kaydedildi. Kalanlar iptal edildi.')
+        }}>Kalanları iptal et</button>
+      </div> : <div className="camera-controls">
         {connectionFailed ? <button className="primary" onClick={() => retry(n => n+1)}>Yeniden bağlan</button>
           : !window.isSecureContext ? <small>Canlı önizleme için HTTPS gerekir. Aşağıdan fotoğraf çekebilir veya yükleyebilirsin.</small>
           : !stream ? <button className="primary" disabled={!session || opening} onClick={() => start(facing)}><Camera size={18}/> {isObject && !target && facing === 'environment' ? 'Taramayı başlat' : 'Kamerayı aç'}</button>
@@ -280,8 +315,8 @@ export function CapturePage() {
               setMessage(auto ? 'Otomatik tarama durdu.' : 'Her yeni açıda kısa süre sabit tut. Benzer kareler atlanır.')
             }}>{auto ? <Pause size={15}/> : <Play size={15}/>}{auto ? 'Durdur' : 'Otomatik tara'}</button>}
           </>}
-      </div>
-      {session && isObject && !target && <div className="direction-picker">
+      </div>}
+      {session && isObject && !target && !galleryBusy && <div className="direction-picker">
         <label>Kamera yönü
           <select value={angle} onChange={e => setAngle(e.target.value)}>
             <option value="sensor">{sensorAngle !== null ? 'Sensör · ' + sectorName(+sensorAngle) : 'Otomatik · sensör bekleniyor'}</option>
@@ -292,14 +327,22 @@ export function CapturePage() {
         <small>{!direction || direction === 'upload' ? 'Görüntüden algılama açık. İstersen yönü elle seçebilirsin.' :
           session.sectors.length + '/24 yön' + (nextSector != null ? ' · Öneri ' + sectorName(nextSector) : ' · Tümü kaydedildi')}</small>
       </div>}
-      {session && !window.isSecureContext && <label className="upload-button"><Camera size={16}/> Telefonla fotoğraf çek
+      {session && !galleryBusy && !window.isSecureContext && <label className="upload-button"><Camera size={16}/> Telefonla fotoğraf çek
         <input type="file" accept="image/*" capture="environment" disabled={pending > 0}
           onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void shoot(false, file) }}/>
       </label>}
-      {session && <label className="upload-button"><Upload size={16}/> Fotoğraf seç
-        <input type="file" accept="image/jpeg,image/png,image/webp" disabled={pending > 0}
-          onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void shoot(false, file) }}/>
+      {session && !galleryBusy && <label className="upload-button"><Upload size={16}/> {target ? 'Bölge fotoğrafı seç' : 'Galeriden fotoğraf seç'}
+        <input type="file" accept="image/jpeg,image/png,image/webp" multiple={!target} disabled={pending > 0 || opening || target?.busy}
+          onClick={() => setAuto(false)}
+          onChange={e => {
+            const files = Array.from(e.currentTarget.files ?? [])
+            e.currentTarget.value = ''
+            if (!files.length) return
+            if (target || files.length === 1) void shoot(false, files[0])
+            else void uploadGallery({ files, uploaded: 0, review: 0 })
+          }}/>
       </label>}
+      {session && !target && !galleryBusy && <small>Birden fazla fotoğraf seçebilirsin.</small>}
       {session && !auto && pending === 0 && !!session.captures &&
         <a className="session-code" href={'/#' + id}>{isObject ? 'Modeli aç ve düzelt' : 'Kenarları düzenle ve önizle'} ↗</a>}
     </div>
