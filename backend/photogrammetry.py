@@ -13,6 +13,11 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+if __package__:
+    from . import mat
+else:
+    import mat
+
 
 def image_mask(view, width, height):
     mask = np.zeros((height, width), np.uint8)
@@ -168,6 +173,10 @@ def estimate(work, files, views, progress, cancel):
     images, db = work / "images", work / "features.db"
     progress(3, "Fotoğraflar ve nesne sınırları hazırlanıyor")
     shared = prepare(work, files, views)
+    marked = sheet_group(work, files, views, progress)
+    if marked and len(marked[1]) == len(files):
+        progress(46, "Kamera konumları işaretli kâğıttan hesaplandı")
+        return [marked]
     progress(5, "Belirgin yüzey noktaları eşleştiriliyor")
     sift = work / "sift.db"
     run(work, "feature_extractor", cancel, database_path=sift, image_path=images,
@@ -178,9 +187,11 @@ def estimate(work, files, views, progress, cancel):
     # Strict rules leave a doubtful photo out instead of placing it on the wrong side.
     # Photos left out are positioned later from their outlines.
     groups = solve(work, images, sift, cancel, "sparse-sift", strict=True)
-    if reliable(groups, len(files)):
+    if marked:
+        groups.insert(0, marked)
+    if marked or reliable(groups, len(files)):
         progress(46, "Kamera konumları ve bakış açıları hesaplandı")
-        return groups
+        return useful(groups)
     progress(8, "Yüzey noktaları aranıyor")
     run(work, "feature_extractor", cancel, notice=lambda text: progress(8, text), database_path=db, image_path=images,
         ImageReader__mask_path=work / "masks", ImageReader__single_camera=int(shared),
@@ -203,7 +214,29 @@ def estimate(work, files, views, progress, cancel):
     progress(43, "Döndürülmüş karelerin eşleşmeleri kontrol ediliyor")
     add_rotated_matches(db, sift)
     progress(46, "Kamera konumları ve bakış açıları hesaplanıyor")
-    return solve(work, images, db, cancel)
+    return useful(solve(work, images, db, cancel))
+
+
+def sheet_group(work, files, views, progress):
+    """Measured cameras when most photos show the marker sheet and the subject stayed in place."""
+    if sum(v.get("marks", 0) >= mat.MIN_MARKERS for v in views) < 4:
+        return None
+    progress(4, "İşaretli kâğıt okunuyor")
+    poses = mat.solve(files, views)
+    if len(poses) < max(4, .4 * len(files)) or not mat.consistent(poses, views):
+        return None
+    folder = mat.write_model(work / "sparse-mat" / "mat", poses, {v["number"]: f.name for f, v in zip(files, views)})
+    return folder, {number: pose[:3] for number, pose in poses.items()}
+
+
+def useful(groups):
+    """Drop groups whose photos are all in earlier ones. Their depth maps would be computed twice."""
+    seen, result = set(), []
+    for folder, poses in groups:
+        if poses.keys() - seen:
+            result.append((folder, poses))
+            seen |= poses.keys()
+    return result
 
 
 def reliable(groups, total):

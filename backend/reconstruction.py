@@ -30,7 +30,7 @@ def version(views):
 
 
 def output(folder, key, generation=0):
-    return folder / f"obje-v3-{key}-{generation}.stl"
+    return folder / f"obje-v4-{key}-{generation}.stl"
 
 
 def publish_surface(folder, report, vertices, faces, quality):
@@ -89,7 +89,10 @@ def status(session):
         return job
     path = session["folder"] / "reconstruction.json"
     if path.exists():
-        data = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            data = {}  # A damaged report must not lock the photos. The model can be made again.
         if data.get("key") == key and output(session["folder"], key, data.get("generation", 0)).exists():
             session["reconstruction"] = data
             return data
@@ -100,7 +103,7 @@ def depth_cache(folder, files, views=None):
     # COLMAP uses masks during feature extraction. Corrections invalidate poses too.
     revision = sum(v.get("revision", 0) for v in views or [])
     suffix = f"-r{revision}" if revision else ""
-    return folder / f"depth-v2-{len(files)}{suffix}.npz"
+    return folder / f"depth-v3-{len(files)}{suffix}.npz"
 
 
 def merge_depths(fine, coarse):
@@ -119,6 +122,8 @@ def merge_depths(fine, coarse):
 
 def save_measurements(cache, data):
     arrays = {}
+    if data[0][0] is not None and data[0][1].parents[1].name == "dense-mat":
+        arrays["sheet"] = np.array(1)
     for group, (poses, depth_dir, wide_dir) in enumerate(data):
         for number, (k, rot, t) in poses.items():
             prefix = f"{group}_{number}"
@@ -201,6 +206,9 @@ def measure(folder, files, views, key, progress, cancel):
         capture_depth(folder, files, views, cache, progress, cancel)
     progress(82, "Nesne sınırları ve yüzeyler hizalanıyor")
     groups = load_measurements(cache)
+    with np.load(cache, allow_pickle=False) as data:
+        # Positions on the marker sheet are in millimetres, with the table at height zero.
+        sheet = {c.number: (c, c.rot.copy(), c.t.copy()) for c in groups[0]} if "sheet" in data.files else {}
     photos, masks, gray_frames = {}, {}, {}
     for path, view in zip(files, views):
         if cancel.is_set():
@@ -214,12 +222,18 @@ def measure(folder, files, views, key, progress, cancel):
         photos[i] = cv2.resize(photo, size, interpolation=cv2.INTER_AREA)
         gray_frames[i] = cv2.cvtColor(photo, cv2.COLOR_BGR2GRAY)
         masks[i] = fusion.refine_mask(photos[i], view)
-    cams, points = fusion.register(groups, masks, photos)
+    cams, points = fusion.register(groups, masks, photos, measured=sheet)
     corrected = {v["number"] for v in views if v.get("corrected")}
     coverage = {}
+    base = scale = None
+    if sheet:
+        points, base, scale = fusion.table_frame(cams, sheet, points)
     vertices, faces, samples, quality, poses = fusion.volume(cams, masks, corrected, points, progress, cancel, photos,
-                                                             gray_frames=gray_frames, report=coverage)
+                                                             gray_frames=gray_frames, report=coverage, base=base)
     used = {c.number for c in cams}
+    if base is not None:
+        coverage["measuredLength"] = round(float(np.ptp(vertices[:, 1]) * scale), 1)
+    coverage["unseenAreaPercent"] = fusion.unseen_area(vertices, faces, cams, base)
     report = {
         **coverage, "state": "ready", "key": key, "percent": 100, "message": "Model hazır",
         "total": len(files), "depth": sorted(samples), "outlines": sorted(used - samples.keys()),

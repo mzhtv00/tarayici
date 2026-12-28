@@ -4,6 +4,9 @@ services:
     environment:
       OCR_OLLAMA_URL: ${OCR_OLLAMA_URL:-http://host.docker.internal:11434}
       SCAN_PUBLIC_URL: ${SCAN_PUBLIC_URL:-}
+      SCAN_ACCESS_CODE: ${SCAN_ACCESS_CODE:-}
+      SCAN_KEEP_DAYS: ${SCAN_KEEP_DAYS:-0}
+      SCAN_MAX_SESSIONS: ${SCAN_MAX_SESSIONS:-500}
       OCR_MODEL: ${OCR_MODEL:-qwen3.5:4b}
     volumes: ["scan-data:/app/uploads"]
     restart: unless-stopped

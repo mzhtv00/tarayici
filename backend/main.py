@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import hmac
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from zipfile import BadZipFile, ZipFile
 from pathlib import Path
@@ -18,9 +20,14 @@ import numpy as np
 from docx import Document
 from docx.enum.text import WD_COLOR_INDEX
 from docx.shared import Pt
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from PIL import Image, UnidentifiedImageError
+try:
+    import pi_heif
+except ImportError:
+    pi_heif = None
 from pydantic import BaseModel, Field
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader
@@ -30,12 +37,13 @@ from reportlab.pdfgen import canvas
 
 if __package__:
     from .scanpage import monochrome, portrait_scan, rectify, paper_outline, warp_page, portrait_turns
-    from . import objects, reconstruction, retake, reading, ai_shape
+    from . import objects, reconstruction, retake, reading, ai_shape, mat
     from .mesh import build_stl, rescale_stl
 else:
     from scanpage import monochrome, portrait_scan, rectify, paper_outline, warp_page, portrait_turns
     import objects
     import ai_shape
+    import mat
     import reconstruction
     import retake
     import reading
@@ -45,9 +53,19 @@ ROOT = Path(__file__).resolve().parent
 UPLOAD_ROOT = Path(os.environ.get("SCAN_UPLOAD_DIR", ROOT / "uploads"))
 UPLOAD_ROOT.mkdir(parents=True, exist_ok=True)
 MAX_BYTES = 20 * 1024 * 1024
+MAX_CAPTURES = 200
+MAX_SESSIONS = int(os.environ.get("SCAN_MAX_SESSIONS") or 500)
+KEEP_DAYS = float(os.environ.get("SCAN_KEEP_DAYS") or 0)  # 0 keeps every scan until it is deleted by hand.
+MIN_FREE_BYTES = 500 * 1024 * 1024
+ACCESS_CODE = os.environ.get("SCAN_ACCESS_CODE", "").strip()
+IMAGE_FORMATS = ("JPEG", "PNG", "WEBP")
+if pi_heif:
+    pi_heif.register_heif_opener()
+    IMAGE_FORMATS += ("HEIF",)
 
 app = FastAPI(title="Tarayıcı API", version="0.1.0")
 sessions: dict[str, dict] = {}
+wrong_codes: list[float] = []
 
 
 class NewSession(BaseModel):
@@ -59,6 +77,69 @@ def new_session(folder: Path, kind: str) -> dict:
     return {"id": folder.name, "kind": kind, "folder": folder, "files": [],
             "views": [], "crops": {}, "crop_revision": 0, "lock": threading.RLock(),
             "ocr_lock": threading.Lock(), "status": "capturing"}
+
+
+def require_access(login: HTTPBasicCredentials | None = Depends(HTTPBasic(auto_error=False))):
+    """Opening a scan needs the code. An existing scan is protected by its unguessable link.
+
+    The browser asks for the password itself. Any user name is accepted.
+    """
+    if not ACCESS_CODE:
+        return
+    now = time.monotonic()
+    wrong_codes[:] = [t for t in wrong_codes if now - t < 60]
+    if len(wrong_codes) >= 10:
+        raise HTTPException(429, "Çok fazla yanlış deneme yapıldı. Bir dakika sonra tekrar dene.")
+    if login is None or not hmac.compare_digest(login.password.encode(), ACCESS_CODE.encode()):
+        if login is not None:
+            wrong_codes.append(now)
+        raise HTTPException(401, "Yeni tarama açmak için erişim kodu gerekli.",
+                            headers={"WWW-Authenticate": 'Basic realm="Tarayici", charset="UTF-8"'})
+
+
+def require_space() -> None:
+    if shutil.disk_usage(UPLOAD_ROOT).free < MIN_FREE_BYTES:
+        raise HTTPException(507, "Sunucu diskinde yer kalmadı. Eski taramaları sil.")
+
+
+def saved_folders() -> list[Path]:
+    return [p for p in UPLOAD_ROOT.iterdir() if p.is_dir() and re.fullmatch(r"[0-9a-f-]{36}", p.name)]
+
+
+def remove_expired() -> None:
+    if KEEP_DAYS <= 0:
+        return
+    limit = time.time() - KEEP_DAYS * 86400
+    for folder in saved_folders():
+        try:
+            if max(p.stat().st_mtime for p in (folder, *folder.iterdir())) < limit:
+                remove_session(get_session(folder.name))
+        except (OSError, ValueError, HTTPException):
+            continue  # Busy or unreadable scans are tried again later.
+
+
+def remove_session(session: dict) -> None:
+    """Stop running work, then take the folder out of reach before deleting its files."""
+    if session.get("cancel"):
+        session["cancel"].set()
+    deadline = time.monotonic() + 10
+    while session.get("reconstruction", {}).get("state") == "running" and time.monotonic() < deadline:
+        time.sleep(.1)
+    if not session["ocr_lock"].acquire(blocking=False):
+        raise HTTPException(409, "Bu taramanın metni okunuyor. Bitince tekrar dene.")
+    try:
+        with session["lock"]:
+            folder = session["folder"]
+            trash = folder.with_name(folder.name + ".silinen")
+            try:
+                folder.rename(trash)
+            except OSError as exc:
+                raise HTTPException(409, "Tarama şu anda kullanılıyor. Birkaç saniye sonra tekrar dene.") from exc
+            session["deleted"] = True
+            sessions.pop(session["id"], None)
+        shutil.rmtree(trash, ignore_errors=True)
+    finally:
+        session["ocr_lock"].release()
 
 
 def save_views(session: dict) -> None:
@@ -76,6 +157,7 @@ def public_session(session: dict) -> dict:
         usable = [r for r in session["views"] if r["state"] == "ok" or r.get("correction")]
         sectors = {r["sector"] for r in usable if r.get("sector") is not None}
         return {"id": session["id"], "kind": session["kind"], "captures": len(session["files"]),
+                "marked": sum(r.get("marks", 0) >= mat.MIN_MARKERS for r in session["views"]),
                 "revision": session["crop_revision"] + sum(r.get("revision", 0) for r in session["views"]),
                 "usable": len(usable), "sectors": sorted(sectors, key=int), "status": session["status"]}
 
@@ -83,6 +165,7 @@ def public_session(session: dict) -> dict:
 @app.get("/api/health")
 def health():
     return {"ok": True, "objectDetection": True, "phoneOrigin": os.getenv("SCAN_PUBLIC_URL", ""),
+            "accessCode": bool(ACCESS_CODE), "heic": pi_heif is not None,
             "segmenter": "birefnet-lite-512" if objects.segmenter.available() else "u2netp"}
 
 
@@ -91,12 +174,23 @@ def api_root():
     return {"service": "Tarayıcı API", "ok": True, "health": "/api/health", "web_app": "http://localhost:5173 (development)"}
 
 
-@app.post("/api/sessions")
+@app.get("/api/mat.pdf")
+def marker_mat():
+    """Printable sheet whose markers give camera positions and the real size."""
+    return Response(mat.sheet_pdf(), media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="isaretli-kagit.pdf"'})
+
+
+@app.post("/api/sessions", dependencies=[Depends(require_access)])
 def create_session(payload: NewSession):
     try:
         session_id = str(uuid.UUID(payload.id))
     except ValueError as exc:
-        raise HTTPException(400, "Invalid session id") from exc
+        raise HTTPException(400, "Oturum kimliği geçersiz.") from exc
+    require_space()
+    remove_expired()
+    if len(saved_folders()) >= MAX_SESSIONS:
+        raise HTTPException(507, "Kayıtlı tarama sınırına ulaşıldı. Kullanmadığın taramaları sil.")
     folder = UPLOAD_ROOT / session_id
     try:
         folder.mkdir()
@@ -116,7 +210,7 @@ def get_session(session_id: str) -> dict:
     try:
         key = str(uuid.UUID(session_id))
     except ValueError as exc:
-        raise HTTPException(404, "Session not found") from exc
+        raise HTTPException(404, "Oturum bulunamadı. Bilgisayarda yeni bir oturum aç.") from exc
     if key not in sessions:
         folder = UPLOAD_ROOT / key
         manifest = folder / "views.json"
@@ -148,7 +242,84 @@ def read_session(session_id: str):
     result = public_session(session)
     if "selection" in session:
         result["selection"] = session["selection"]
+    elif session["kind"] == "object":
+        with session["lock"]:
+            length = reconstruction.status(session).get("measuredLength")
+        if length:
+            # The page fills its length box from the last selection.
+            result["selection"] = dict(top=1, side=2, front=None, rotations=[0, 0, 0], length_mm=length, automatic=True)
     return result
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_session(session_id: str):
+    remove_session(get_session(session_id))
+    return {"deleted": True}
+
+
+@app.delete("/api/sessions/{session_id}/captures/{number}")
+def delete_capture(session_id: str, number: int, revision: int):
+    """Remove one photo and renumber the later ones."""
+    session = get_session(session_id)
+    if not session["ocr_lock"].acquire(blocking=False):
+        raise HTTPException(409, "Metin okunuyor. Bitince tekrar dene.")
+    try:
+        with session["lock"]:
+            files = session["files"]
+            if public_session(session)["revision"] != revision:
+                raise HTTPException(409, "Fotoğraflar başka bir ekranda değişti. Listeyi kontrol edip tekrar dene.")
+            if not 1 <= number <= len(files):
+                raise HTTPException(404, "Fotoğraf bulunamadı.")
+            if len(files) == 1:
+                raise HTTPException(409, "Son fotoğraf tek başına silinemez. Taramanın tamamını sil.")
+            if session.get("reconstruction", {}).get("state") == "running" or session.get("target"):
+                raise HTTPException(409, "Önce süren 3D işlemini durdur veya bölge seçimini bitir.")
+            folder = session["folder"]
+            # Models, depth, text and thumbnails were made with the removed photo.
+            for path in folder.iterdir():
+                if path.is_file() and path not in files and path.name not in {"views.json", "document.json", "crops.json"}:
+                    path.unlink()
+            patiently(files[number - 1].unlink)
+            for i in range(number, len(files)):
+                patiently(files[i].rename, files[i - 1])
+            files.pop()
+            for key in ("reconstruction", "selection", "model_job", "cancel"):
+                session.pop(key, None)
+            if session["kind"] == "object":
+                removed = session["views"].pop(number - 1)
+                for i, record in enumerate(session["views"], 1):
+                    record["number"] = i
+                    if record.get("similar", 0) >= number:
+                        record["similar"] = max(1, record["similar"] - 1)
+                # Keep the total growing, so a version name never returns with other photos.
+                first = session["views"][0]
+                first["revision"] = first.get("revision", 0) + removed.get("revision", 0) + 1
+                save_views(session)
+            else:
+                crops = {str(int(k) - (int(k) > number)): v for k, v in session["crops"].items() if int(k) != number}
+                store_crops(session, crops, session["crop_revision"] + 1)
+            return public_session(session)
+    finally:
+        session["ocr_lock"].release()
+
+
+def patiently(action, *args):
+    # Windows refuses to move a photo while a browser is still downloading it.
+    for attempt in range(20):
+        try:
+            return action(*args)
+        except PermissionError:
+            if attempt == 19:
+                raise
+            time.sleep(.1)
+
+
+def store_crops(session: dict, crops: dict, revision: int) -> None:
+    saved = dict(crops=crops, crop_revision=revision)
+    tmp = session["folder"] / "crops.tmp"
+    tmp.write_text(json.dumps(saved), encoding="utf8")
+    tmp.replace(session["folder"] / "crops.json")
+    session.update(saved, ocr_ready=False, ocr_token=None, status="capturing")
 
 
 def object_session(session_id: str) -> dict:
@@ -159,23 +330,27 @@ def object_session(session_id: str) -> dict:
 
 
 def decode_upload(file: UploadFile, limit: int, longest: int) -> np.ndarray:
-    if file.content_type not in {"image/jpeg", "image/png", "image/webp"}:
-        raise HTTPException(415, "Only JPEG, PNG, and WebP images are accepted")
     data = file.file.read(limit + 1)
     if not data or len(data) > limit:
         raise HTTPException(413, "Görüntü boş veya boyut sınırını aşıyor.")
     try:
-        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as source:
-            if source.width * source.height > 40_000_000:
-                raise HTTPException(413, "Görüntü 40 megapikselden büyük.")
+        # The content decides the format. Phones often send a missing or wrong type name.
+        with Image.open(io.BytesIO(data), formats=IMAGE_FORMATS) as source:
+            if source.width * source.height > 50_000_000:
+                raise HTTPException(413, "Görüntü 50 megapikselden büyük.")
             edge = max(source.size)
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-        raise HTTPException(400, "Görsel okunamadı.") from exc
+            heif = np.asarray(source.convert("RGB"))[:, :, ::-1].copy() if source.format == "HEIF" else None
+    except UnidentifiedImageError as exc:
+        if data[4:8] == b"ftyp" and not pi_heif:
+            raise HTTPException(415, "HEIC desteği kurulu değil. Sunucuda pip install -r requirements.txt çalıştır.") from exc
+        raise HTTPException(415, "Görsel okunamadı. JPEG, PNG, WebP veya HEIC dosyası seç.") from exc
+    except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise HTTPException(400, "Görsel okunamadı. Dosya bozuk olabilir.") from exc
     mode = (cv2.IMREAD_REDUCED_COLOR_4 if edge >= 4 * longest else
             cv2.IMREAD_REDUCED_COLOR_2 if edge >= 2 * longest else cv2.IMREAD_COLOR)
-    image = cv2.imdecode(np.frombuffer(data, np.uint8), mode)
+    image = heif if heif is not None else cv2.imdecode(np.frombuffer(data, np.uint8), mode)
     if image is None:
-        raise HTTPException(400, "Image could not be decoded")
+        raise HTTPException(400, "Görsel okunamadı. Dosya bozuk olabilir.")
     ratio = longest / max(image.shape[:2])
     if ratio < 1:
         image = cv2.resize(image, (max(1, round(image.shape[1] * ratio)), max(1, round(image.shape[0] * ratio))),
@@ -186,7 +361,7 @@ def decode_upload(file: UploadFile, limit: int, longest: int) -> np.ndarray:
 def jpeg(image: np.ndarray, quality: int) -> bytes:
     ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
-        raise HTTPException(400, "Image processing failed")
+        raise HTTPException(400, "Görüntü işlenemedi.")
     return encoded.tobytes()
 
 
@@ -213,11 +388,18 @@ def add_capture(session_id: str, file: UploadFile = File(...), sector: str = For
     is_object = session["kind"] == "object"
     if is_object and sector != "upload" and sector not in {str(i) for i in range(24)}:
         raise HTTPException(422, "Geçersiz kamera açısı.")
+    if len(session["files"]) >= MAX_CAPTURES:
+        raise HTTPException(409, f"Bir taramada en fazla {MAX_CAPTURES} fotoğraf olabilir.")
+    require_space()
     image = decode_upload(file, MAX_BYTES, 1920 if is_object else 8192)
-    detection = objects.analyze(image) if is_object else None
+    found = mat.detect(image) if is_object else None
+    marks = len(found[0]) if is_object else 0
+    detection = mat.find_subject(image, found, objects.analyze) if is_object else None
     encoded = jpeg(image, 92)
     # Analysis runs in FastAPI's worker pool. Only numbering and commits are serial.
     with session["lock"]:
+        if session.get("deleted"):
+            raise HTTPException(404, "Bu tarama silindi.")
         if session.get("target"):
             raise HTTPException(409, "Bölge seçili. Bölge çekimini kullan veya seçimi bitir.")
         number = len(session["files"]) + 1
@@ -227,7 +409,7 @@ def add_capture(session_id: str, file: UploadFile = File(...), sector: str = For
             if automatic and result["state"] != "ok":
                 return {**public_session(session), "view": visible_view(result)}
             record = {**result, "number": number, "sector": None if sector == "upload" else sector,
-                      "size": image.shape[1::-1]}
+                      "size": image.shape[1::-1], "marks": marks, "photo": uuid.uuid4().hex[:8]}
             path.write_bytes(encoded)
             session["views"].append(record)
             try:
@@ -565,10 +747,10 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
         if corrections is not None and (not session.get("ocr_ready") or len(corrections) != len(pages)):
             raise HTTPException(409, "Sayfalar değişti. Yeniden tara.")
     if not pages:
-        raise HTTPException(400, "Add at least one page first")
+        raise HTTPException(400, "Önce en az bir sayfa ekle.")
     tesseract = os.environ.get("TESSERACT_CMD") or shutil.which("tesseract")
     if not tesseract:
-        raise HTTPException(503, "Tesseract OCR is missing. Install Tesseract and Turkish language data (tur).")
+        raise HTTPException(503, "Metin tanıma için sunucuda Tesseract ve Türkçe dil verisi (tur) kurulu olmalı.")
     language = os.environ.get("TESSERACT_LANG", "tur+eng")
     temp_root = Path(tempfile.mkdtemp(prefix="ocr-", dir=session["folder"]))
     readings = []
@@ -577,7 +759,7 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
         for index, path in enumerate(pages, start=1):
             image = cv2.imread(str(path))
             if image is None:
-                raise HTTPException(422, f"Page {index} could not be opened")
+                raise HTTPException(422, f"{index}. sayfa açılamadı.")
             if corrections is None:
                 page, turns = crop_page(image, session["crops"].get(str(index)))
                 gray, words, info = reading.read_page(page, tesseract, language, mode, turns=turns)
@@ -696,7 +878,7 @@ def run_ocr(session: dict, mode=None, corrections=None) -> None:
             raise
         raise HTTPException(503, "Tesseract başlatılamadı. TESSERACT_CMD yolunu kontrol edin.") from exc
     except subprocess.TimeoutExpired as exc:
-        raise HTTPException(504, "OCR timed out. Try reducing image size or processing fewer pages at once.") from exc
+        raise HTTPException(504, "Metin okuma zaman sınırını aştı. Daha az sayfayla tekrar dene.") from exc
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
 
@@ -787,11 +969,7 @@ def save_crop(session_id: str, number: int, crop: PageCrop):
             crops.pop(str(number),None)
         else:
             crops[str(number)] = settings
-        saved = dict(crops=crops,crop_revision=crop.revision+1)
-        tmp = session["folder"] / "crops.tmp"
-        tmp.write_text(json.dumps(saved),encoding="utf8")
-        tmp.replace(session["folder"] / "crops.json")
-        session.update(saved,ocr_ready=False,ocr_token=None,status="capturing")
+        store_crops(session, crops, crop.revision + 1)
         return {"revision":session["crop_revision"]}
 
 
@@ -866,7 +1044,7 @@ def saved_text(session_id: str):
 def document_export(session_id: str, output: str, version: str | None) -> bytes:
     session = get_session(session_id)
     if session["kind"] != "document":
-        raise HTTPException(400, "OCR exports are only available for document sessions")
+        raise HTTPException(400, "Belge oturumu gerekli.")
     # Serialize generation and reading, while allowing captures and status polls.
     with session["ocr_lock"]:
         if version is None:
