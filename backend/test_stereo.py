@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,27 @@ import retake
 
 
 class StereoTests(unittest.TestCase):
+    def test_recovered_depth_needs_two_independent_baselines(self):
+        from scipy.spatial.transform import Rotation
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            masks, poses, depths = {}, {}, {}
+            for i, angle in enumerate([0, -20, 20]):
+                (folder / f"{i:04d}.jpg.photometric.bin").touch()
+                masks[i] = np.full((121, 121), 255, np.uint8)
+                rot = Rotation.from_euler("y", angle, degrees=True).as_matrix()
+                poses[i] = np.array([1., 1., .5, .5]), rot, np.array([0., 0., 2.])
+                rays = (np.arange(121) - 60) / 121
+                depths[i] = np.tile(2. / (1 + rays * rot[0, 2]/rot[2, 2]), (121, 1))
+            with patch.object(rc.pg, "read_depth", side_effect=lambda p: depths[int(p.name[:4])]):
+                def center():
+                    return rc.verified_depths(poses, folder, masks)[0][60, 60]
+                self.assertAlmostEqual(center(), 2.)
+                depths[2] += .1
+                self.assertEqual(center(), 0.)
+                poses[2], depths[2] = poses[1], depths[1]
+                self.assertEqual(center(), 0.)
+
     def test_only_elevated_full_ring_is_reoriented(self):
         points = np.random.default_rng(14).normal(size=(200, 3))
 

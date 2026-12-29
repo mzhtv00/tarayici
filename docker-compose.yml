@@ -3,6 +3,7 @@ services:
     build: ./backend
     environment:
       OCR_OLLAMA_URL: ${OCR_OLLAMA_URL:-http://host.docker.internal:11434}
+      SCAN_FACE_URL: ${SCAN_FACE_URL:-http://host.docker.internal:11434}
       SCAN_PUBLIC_URL: ${SCAN_PUBLIC_URL:-}
       SCAN_ACCESS_CODE: ${SCAN_ACCESS_CODE:-}
       SCAN_KEEP_DAYS: ${SCAN_KEEP_DAYS:-0}

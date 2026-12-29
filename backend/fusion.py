@@ -212,7 +212,7 @@ def appearance(points, cams, photos):
         count += score
     return colors / np.maximum(count[:,None],1e-8), np.minimum(1, count * 12) * weights
 
-def align_group(points, cams, loops, main, photos):
+def align_group(points, cams, loops, main, photos, face=None):
     colors, weights = appearance(points, main, photos)
     view = np.mean([c.rot[2] for c in main], axis=0)
     other = np.mean([c.rot[2] for c in cams], axis=0)
@@ -224,7 +224,11 @@ def align_group(points, cams, loops, main, photos):
         patch, confidence = appearance(points, candidate, photos)
         overlap = np.minimum(weights, confidence)
         delta = np.average(np.linalg.norm(colors - patch, axis=1), weights=overlap) if overlap.sum() > .05 else 90
-        return .024 * max(0., view @ axes.T @ other) + .00010 * delta
+        direction = axes.T @ other
+        if face:
+            sign = 1 if face == "bottom" else -1
+            return .08 * (1 - sign * direction[2] / np.linalg.norm(other)) + .00010 * delta
+        return .024 * max(0., view @ direction) + .00010 * delta
 
     error, (offset, axes, scale) = fit_pose(points, cams, loops, [(np.zeros(7), r) for r in RIGID], penalty)
     if error > .065 or not .5 < scale < 2:
@@ -233,7 +237,60 @@ def align_group(points, cams, loops, main, photos):
         cam.change_frame(offset, axes, scale)
     return cams
 
-def estimate_view(i, known, points, loops, aspect):
+def end_hints(cams, photos, masks, labels, points):
+    """Resolve opposite narrow profiles using the measured upper surface as a color reference."""
+    span = np.ptp(points, axis=0)
+    if span[0] >= .85 * span[1]:
+        return {}
+    middle = (points[:, 1].max() + points[:, 1].min()) / 2
+    contrasts = []
+    for c in cams:
+        if c.depth is None or -c.rot[2, 2] < .6:
+            continue
+        y, x = np.nonzero(c.depth > 0)
+        y, x = y[::8], x[::8]
+        uv = (np.c_[x, y] + .5) / c.depth.shape[::-1]
+        rays = np.c_[(uv - c.intr[2:]) / c.intr[:2], np.ones(len(x))]
+        along = (rays * c.depth[y, x, None] - c.t) @ c.rot[:, 1] - middle
+        u, v = np.int32(uv * photos[c.number].shape[1::-1]).T
+        pixels = photos[c.number][v, u].astype(float)
+        ends = [pixels[sign * along > .17 * span[1]] for sign in (-1, 1)]
+        if min(map(len, ends)) >= 50:
+            contrasts.append(ends[1].mean(0) - ends[0].mean(0))
+    if len(contrasts) < 3:
+        return {}
+    axis = np.median(contrasts, axis=0)
+    if np.linalg.norm(axis) < 35 or np.mean(np.array(contrasts) @ axis > 0) < .8:
+        return {}
+    axis /= np.linalg.norm(axis)
+    # Flipping the arbitrary PCA axis must reverse the vote, not select
+    # the opposite quantile of the same photographed band.
+    quantile = 75 if axis.sum() >= 0 else 25
+    profiles = {}
+    horizontal = {c.number for c in cams if abs(c.rot[2, 2]) < .3}
+    for i in labels.keys() - {c.number for c in cams if c.number not in horizontal}:
+        if labels[i] != "side" and i not in horizontal:
+            continue
+        x, y, w, h = cv2.boundingRect(masks[i])
+        if h < 6:
+            continue
+        band = np.s_[y:y+h//3, x:x+w]
+        pixels = photos[i][band][masks[i][band] > 127]
+        if len(pixels) > 30:
+            profiles[i] = (w/h, np.percentile(pixels @ axis, quantile))
+    if len(profiles) < 4:
+        return {}
+    narrow = min(r for r, _ in profiles.values())
+    if max(r for r, _ in profiles.values()) < narrow * 1.3:
+        return {}
+    values = {i: value for i, (ratio, value) in profiles.items() if ratio < narrow * 1.23}
+    if len(values) < 2 or np.ptp(list(values.values())) < 45:
+        return {}
+    center = (max(values.values()) + min(values.values())) / 2
+    return {i: int(np.sign(value-center)) for i, value in values.items() if abs(value-center) > 18}
+
+
+def estimate_view(i, known, points, loops, aspect, face=None, end=0):
     f = np.median([min(c.intr[:2]) for c in known])
     intr = np.array([f * max(1, 1 / aspect), f * max(1, aspect), .5, .5])
     cam = Camera(i, intr, np.eye(3), np.zeros(3), aligned=False)
@@ -243,6 +300,9 @@ def estimate_view(i, known, points, loops, aspect):
     if min(extent) <= 0:
         return None
     rotations = list(RIGID)
+    if face == "side":
+        rotations.extend(np.array([[np.cos(a), np.sin(a), 0], [0, 0, -1],
+                                   [-np.sin(a), np.cos(a), 0]]) for a in np.arange(16)*np.pi/8)
     earlier = sorted((c for c in known if c.number < i), key=lambda c: -c.number)
     later = sorted((c for c in known if c.number > i), key=lambda c: c.number)
     prior = None
@@ -263,6 +323,13 @@ def estimate_view(i, known, points, loops, aspect):
         seeds.append((np.r_[np.zeros(3), center * distance, distance], r))
 
     def penalty(x, r):
+        if face:
+            pose = Rotation.from_rotvec(x[:3]).as_matrix() @ r
+            z = pose[2, 2]
+            if face == "side":
+                opposite = max(0., .65 + end * pose[2, 1]) if end else 0.
+                return .06 * abs(z) + .005 * (1 + pose[1, 2]) + .035 * opposite
+            return .045 * (1 + (z if face == "top" else -z))
         if prior is None:
             return 0
         return .012 * np.linalg.norm(Rotation.from_rotvec(x[:3]).as_matrix() @ r - prior)
@@ -326,10 +393,91 @@ def join_group(group, used):
     return result
 
 
-def register(groups, masks, photos, measured=()):
+def group_face(cams, labels):
+    votes = [labels.get(c.number) for c in cams]
+    if np.linalg.norm(np.mean([c.rot[2] for c in cams], axis=0)) < .75:
+        return None
+    for face, opposite in (("top", "bottom"), ("bottom", "top")):
+        if votes.count(face) >= 3 and votes.count(face) > len(votes)/2 and opposite not in votes:
+            return face
+
+
+def orient_surface(cams, hull, masks, labels):
+    """Limit the unobserved extension of a one-sided hull using side silhouettes."""
+    face = group_face(cams, labels)
+    if not face:
+        return None
+    ratios = []
+    for i in masks.keys() - {c.number for c in cams}:
+        if labels.get(i) == "side":
+            _, _, w, h = cv2.boundingRect(masks[i])
+            if w > h > 0:
+                ratios.append(h/w)
+    if len(ratios) < 3:
+        return None
+    up = -np.mean([c.rot[2] for c in cams], axis=0)
+    up /= np.linalg.norm(up)
+    if face == "bottom":
+        up *= -1
+    axis = np.argmax(abs(up))
+    if abs(up[axis]) > .97:
+        up = np.eye(3)[axis] * np.sign(up[axis])
+    flat = hull - np.outer(hull @ up, up)
+    long = np.linalg.eigh(np.cov(flat.T))[1][:, -1]
+    axes = np.stack([np.cross(long, up), long, up], axis=1)
+    rotated = hull @ axes
+    height = np.median(sorted(ratios)[:3]) * np.ptp(rotated[:, 1])
+    surfaces = []
+    sign = 1 if face == "top" else -1
+    for c in cams:
+        if c.depth is None:
+            continue
+        y, x = np.nonzero(c.depth > 0)
+        if len(x) < 50:
+            continue
+        uv = (np.c_[x, y] + .5) / c.depth.shape[::-1]
+        rays = np.c_[(uv - c.intr[2:]) / c.intr[:2], np.ones(len(x))]
+        z = (rays * c.depth[y, x, None] - c.t) @ (c.rot @ up)
+        surfaces.append(np.percentile(sign*z, [5, 99]))
+    if len(surfaces) < 3:
+        return None
+    lower, roof = np.median(surfaces, axis=0)
+    if roof - lower > height * 1.15:
+        return None
+    z = rotated[:, 2] * sign
+    trimmed = rotated[(z >= roof - height) & (z <= roof + .015)]
+    if len(trimmed) < 80 or np.ptp(trimmed[:, 1]) < .75 * np.ptp(rotated[:, 1]):
+        return None
+    center = (trimmed.max(0) + trimmed.min(0)) / 2
+    scale = np.ptp(trimmed[:, 1])
+    for c in cams:
+        c.change_frame(axes @ center, axes, scale)
+    return (trimmed - center) / scale
+
+
+def check_profiles(labels, photos, masks, placed):
+    """Check isolated votes against visually similar profiles, independent of file order."""
+    checked = labels.copy()
+    thumbs = {i: cv2.resize(photos[i], (16, 16), interpolation=cv2.INTER_AREA).astype(float)
+              for i in labels}
+    for i, face in labels.items():
+        if face == "side" or i in placed:
+            continue
+        _, _, w, h = cv2.boundingRect(masks[i])
+        if w < 1.5*h:
+            continue
+        nearest = sorted((np.mean(abs(thumbs[i] - thumbs[j])), j) for j in labels if j != i)[:3]
+        if len(nearest) == 3 and all(d < 25 and labels[j] == "side" for d, j in nearest):
+            checked[i] = "side"
+    return checked
+
+
+def register(groups, masks, photos, measured=(), labels=None, report=None):
     # Cameras in `measured` come from the marker sheet. A bad outline must not move them.
     loops = contours(masks)
     used, reference = [], None
+    labels = labels if labels and not measured else {}
+    guided = False
     groups = sorted(groups, key=len, reverse=True)
     waiting = list(groups)
     while waiting:
@@ -354,23 +502,39 @@ def register(groups, masks, photos, measured=()):
         if not valid:
             continue
         if reference is None:
+            oriented = orient_surface(valid, hull, masks, labels) if labels else None
+            # Mixed groups already constrain the height. Validate the principal
+            # axes with independent top and profile observations, without trimming.
+            top = [c for c in valid if labels.get(c.number) == "top" and -c.rot[2, 2] > .6]
+            side = [c for c in valid if labels.get(c.number) == "side" and abs(c.rot[2, 2]) < .3]
+            guided = oriented is not None or (len(top) >= 3 and len(side) >= 2)
+            if oriented is not None:
+                hull = oriented
+            if guided and report is not None:
+                report["faceGuided"] = True
             reference = support_points(hull)
             used.extend(valid)
         else:
-            used.extend(align_group(reference, valid, loops, used, photos))
+            face = group_face(valid, labels) if guided else None
+            used.extend(align_group(reference, valid, loops, used, photos, face))
     if len(used) < 3:
         raise ValueError("En az üç güvenilir kamera konumu gerekli. Birbirine yakın açılardan daha fazla fotoğraf çek.")
+    ends = {}
+    if guided:
+        labels = check_profiles(labels, photos, masks, {c.number for c in used})
+        ends = end_hints(used, photos, masks, labels, reference)
     def shape(cams):
         # Every placed outline narrows the shape, including the opposite side.
         hull = rough_hull(cams, masks)
         return support_points(hull) if len(hull) >= 80 else reference
 
     def place(points):
-        found = (estimate_view(i, used, points, loops, masks[i].shape[1] / masks[i].shape[0])
+        found = (estimate_view(i, used, points, loops, masks[i].shape[1] / masks[i].shape[0],
+                               labels.get(i) if guided else None, ends.get(i, 0))
                  for i in sorted(loops.keys() - {c.number for c in used}))
         return [cam for cam in found if cam]
 
-    if len(used) < len(loops):
+    if len(used) < len(loops) and not guided:
         reference = shape(used)
     silhouettes = place(reference)
     if silhouettes:
@@ -382,6 +546,9 @@ def register(groups, masks, photos, measured=()):
         used = [c for c in used if c.number not in wrong]
         reference = shape(used + silhouettes)
         silhouettes = place(reference)
+    if ends and report is not None:
+        report["endDirections"] = {str(c.number): (-c.rot[2]).round(4).tolist()
+                                   for c in used + silhouettes if c.number in ends}
     return used + silhouettes, reference
 
 
@@ -658,10 +825,12 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel, gr
         relief.append(np.where(valid & direct & (coverage[y, x] > .65)
                                & (valley > .001) & (valley < .018), valley, 0.))
     observations, confidence = np.array(offsets), np.array(weights)
+    direct_hits = np.array(direct_hits)
     if gray_frames is not None:
         active = [c for c in cameras if c.number in depths]
-        patches.recover(base, normal, active, depths, gray_frames, observations, confidence, cancel)
-        patches.recover(base, normal, active, depths, gray_frames, observations, confidence, cancel, spacing=.011)
+        for spacing in (.005, .011):
+            patches.recover(base, normal, active, depths, gray_frames, observations, confidence, cancel,
+                            spacing=spacing, measured=direct_hits)
     def average(values, weight):
         return (values * weight).sum(0) / np.maximum(weight.sum(0), 1e-6)
 
@@ -679,7 +848,7 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel, gr
     support = (weights > .15).sum(0)
     trust = np.clip((support - 1) / 3, 0., 1.) * np.minimum(weights.sum(0) / 1.8, 1.)
     # Interpolation alone cannot certify a surface, even across many views.
-    trust *= (np.array(direct_hits) & (weights > .15)).any(0)
+    trust *= (direct_hits & (weights > .15)).any(0)
     lines = average(np.array(ridges), weights)
     # Suppress isolated matches and taper corrections at the edge of a patch.
     density = smooth(trust, 22)

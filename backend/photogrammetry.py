@@ -192,6 +192,15 @@ def estimate(work, files, views, progress, cancel):
     if marked or reliable(groups, len(files)):
         progress(46, "Kamera konumları ve bakış açıları hesaplandı")
         return useful(groups)
+    try:
+        return learned_groups(work, files, progress, cancel, images, db, sift, shared, groups)
+    except ValueError:
+        if not groups:
+            raise
+        return useful(groups)
+
+
+def learned_groups(work, files, progress, cancel, images, db, sift, shared, groups):
     progress(8, "Yüzey noktaları aranıyor")
     run(work, "feature_extractor", cancel, notice=lambda text: progress(8, text), database_path=db, image_path=images,
         ImageReader__mask_path=work / "masks", ImageReader__single_camera=int(shared),
@@ -214,7 +223,37 @@ def estimate(work, files, views, progress, cancel):
     progress(43, "Döndürülmüş karelerin eşleşmeleri kontrol ediliyor")
     add_rotated_matches(db, sift)
     progress(46, "Kamera konumları ve bakış açıları hesaplanıyor")
-    return useful(solve(work, images, db, cancel))
+    candidates = [groups]
+    try:
+        candidates.append(solve(work, images, db, cancel))
+    except ValueError:
+        if shared and not groups:
+            raise
+    # A rotated phone frame has swapped dimensions. Test common intrinsics
+    # per resolution alongside independent calibrations, retaining the latter
+    # when the new fit does not connect more views.
+    if not shared:
+        try:
+            share_intrinsics(db)
+            candidates.append(solve(work, images, db, cancel, "sparse-shared"))
+        except (sqlite3.Error, ValueError):
+            if not any(candidates):
+                raise
+    # Preserve complementary groups. Prefer the shared fit on equal-size
+    # components and let registration reject cameras with poor reprojection.
+    return useful(sorted((g for fit in reversed(candidates) for g in fit),
+                         key=lambda group: len(group[1]), reverse=True))
+
+
+def share_intrinsics(db):
+    """Group single-image COLMAP rigs by camera model, dimensions and initial focal prior."""
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("""UPDATE images SET camera_id=(
+            SELECT min(c.camera_id) FROM cameras c JOIN cameras d
+            ON c.width=d.width AND c.height=d.height AND c.model=d.model AND c.params=d.params
+            WHERE d.camera_id=images.camera_id)""")
+        conn.execute("UPDATE frame_data SET sensor_id=(SELECT camera_id FROM images WHERE image_id=data_id)")
+        conn.execute("UPDATE frames SET rig_id=(SELECT rig_id FROM rigs JOIN frame_data ON ref_sensor_id=sensor_id WHERE frame_data.frame_id=frames.frame_id)")
 
 
 def sheet_group(work, files, views, progress):
@@ -240,9 +279,16 @@ def useful(groups):
 
 
 def reliable(groups, total):
-    """Enough photos placed by strict matching to skip the slow learned matcher."""
-    placed = set().union(*(poses for _, poses in groups)) if groups else set()
-    return len(placed) >= max(6, .5 * total)
+    """Count connected components separately, even if the overall count is high."""
+    components = []
+    for _, poses in groups:
+        connected = set(poses)
+        for other in components.copy():
+            if connected & other:
+                connected.update(other)
+                components.remove(other)
+        components.append(connected)
+    return max(map(len, components), default=0) >= max(6, .5 * total)
 
 
 def solve(work, images, db, cancel, name="sparse", strict=False):
@@ -271,7 +317,8 @@ def solve(work, images, db, cancel, name="sparse", strict=False):
 
 
 def stereo(work, images, sparse, cancel, monitor, *, wide=False):
-    dense = work / (("wide-depth-" if wide else "dense-") + sparse.name)
+    name = sparse.name if sparse.name == "mat" else sparse.parent.name + "-" + sparse.name
+    dense = work / (("wide-depth-" if wide else "dense-") + name)
     dense.mkdir(exist_ok=True)
     run(work, "image_undistorter", cancel, image_path=images, input_path=sparse,
         output_path=dense, max_image_size=720 if wide else 1200)

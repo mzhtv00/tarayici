@@ -12,12 +12,13 @@ import cv2
 import numpy as np
 
 if __package__:
-    from . import fusion, photogrammetry as pg, ai_shape
+    from . import fusion, photogrammetry as pg, ai_shape, view_faces
     from .mesh import binary_stl
 else:
     import fusion
     import photogrammetry as pg
     import ai_shape
+    import view_faces
     from mesh import binary_stl
 
 
@@ -103,7 +104,7 @@ def depth_cache(folder, files, views=None):
     # COLMAP uses masks during feature extraction. Corrections invalidate poses too.
     revision = sum(v.get("revision", 0) for v in views or [])
     suffix = f"-r{revision}" if revision else ""
-    return folder / f"depth-v3-{len(files)}{suffix}.npz"
+    return folder / f"depth-v4-{len(files)}{suffix}.npz"
 
 
 def merge_depths(fine, coarse):
@@ -120,11 +121,54 @@ def merge_depths(fine, coarse):
     return np.where(np.isfinite(fine) & (fine > 0), fine, extra)
 
 
-def save_measurements(cache, data):
+def verified_depths(poses, folder, masks):
+    """Recover only coherent photometric depths confirmed in two other baseline directions."""
+    maps = {}
+    for number in poses:
+        path = folder / f"{number:04d}.jpg.photometric.bin"
+        if not path.is_file() or number not in masks:
+            continue
+        z = pg.read_depth(path)
+        inside = cv2.resize(masks[number], z.shape[::-1]) > 127
+        # Raw PatchMatch estimates include arbitrary depths on textureless areas.
+        # Demand a compact local cluster before cross-checking other cameras.
+        z = np.where(inside & np.isfinite(z) & (z > 0), z, 0.).astype(np.float32)
+        median = cv2.medianBlur(z, 3)
+        stable = (z > 0) & (abs(z - median) < .002 * z)
+        count = cv2.boxFilter(stable.astype(np.uint8), -1, (3, 3), normalize=False)
+        maps[number] = np.where(stable & (count >= 6), z, 0.)
+    verified = {}
+    for number, depth in maps.items():
+        k, rot, t = poses[number]
+        y, x = np.nonzero(depth)
+        uv = (np.c_[x, y] + .5) / depth.shape[::-1]
+        xyz = (np.c_[(uv - k[2:]) / k[:2], np.ones(len(x))] * depth[y, x, None] - t) @ rot
+        first = np.full(len(x), -1, dtype=int)
+        accepted = np.zeros(len(x), dtype=bool)
+        directions = np.array([poses[i][1][2] for i in maps])
+        for j, (other, z) in enumerate(maps.items()):
+            intr, r, shift = poses[other]
+            if abs(rot[2] @ r[2]) > .985:
+                continue
+            p = xyz @ r.T + shift
+            u, v = np.int32((p[:, :2] / np.maximum(p[:, 2:], .001) * intr[:2] + intr[2:]) * z.shape[::-1]).T
+            hit = z[v.clip(0, len(z)-1), u.clip(0, z.shape[1]-1)]
+            ok = ((u >= 0) & (u < z.shape[1]) & (v >= 0) & (v < len(z)) &
+                  (hit > 0) & (abs(hit - p[:, 2]) < .002 * hit))
+            accepted |= ok & (first >= 0) & (abs(directions @ r[2])[first] < .985)
+            first[ok & (first < 0)] = j
+        result = np.zeros_like(depth)
+        result[y[accepted], x[accepted]] = depth[y[accepted], x[accepted]]
+        verified[number] = result
+    return verified
+
+
+def save_measurements(cache, data, masks=None):
     arrays = {}
     if data[0][0] is not None and data[0][1].parents[1].name == "dense-mat":
         arrays["sheet"] = np.array(1)
     for group, (poses, depth_dir, wide_dir) in enumerate(data):
+        verified = verified_depths(poses, depth_dir, masks) if masks else {}
         for number, (k, rot, t) in poses.items():
             prefix = f"{group}_{number}"
             arrays["pose_" + prefix] = np.r_[k, rot.ravel(), t]
@@ -137,6 +181,10 @@ def save_measurements(cache, data):
                 arrays["primary_" + prefix] = np.isfinite(fine) & (fine > 0)
             elif path.is_file():
                 arrays["depth_" + prefix] = pg.read_depth(path)
+            z = arrays.get("depth_" + prefix)
+            if number in verified and z is not None and z.shape == verified[number].shape:
+                arrays.setdefault("primary_" + prefix, z > 0)
+                arrays["depth_" + prefix] = np.where(z > 0, z, verified[number])
     tmp = cache.with_suffix(".tmp")
     with tmp.open("wb") as fh:
         np.savez_compressed(fh, **arrays)
@@ -180,7 +228,8 @@ def capture_depth(folder, files, views, cache, progress, cancel):
                 data.append((poses, depth_dir, wide_dir))
                 done += len(poses)
             progress(81, "Derinlik haritaları saklanıyor")
-            save_measurements(cache, data)
+            masks = {view["number"]: pg.image_mask(view, 576, 576) for view in views}
+            save_measurements(cache, data, masks)
         except Exception:
             for log in work.glob("*.log"):
                 shutil.copyfile(log, folder / log.name)
@@ -222,9 +271,13 @@ def measure(folder, files, views, key, progress, cancel):
         photos[i] = cv2.resize(photo, size, interpolation=cv2.INTER_AREA)
         gray_frames[i] = cv2.cvtColor(photo, cv2.COLOR_BGR2GRAY)
         masks[i] = fusion.refine_mask(photos[i], view)
-    cams, points = fusion.register(groups, masks, photos, measured=sheet)
-    corrected = {v["number"] for v in views if v.get("corrected")}
     coverage = {}
+    labels = {}
+    if not sheet and groups and max(map(len, groups)) < len(masks):
+        progress(83, "Yapay zekâ üst, alt ve yan yüzleri karşılaştırıyor")
+        labels = view_faces.classify(photos, masks, cancel)
+    cams, points = fusion.register(groups, masks, photos, measured=sheet, labels=labels, report=coverage)
+    corrected = {v["number"] for v in views if v.get("corrected")}
     base = scale = None
     if sheet:
         points, base, scale = fusion.table_frame(cams, sheet, points)

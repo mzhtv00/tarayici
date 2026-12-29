@@ -14,7 +14,29 @@ class PlacementTests(unittest.TestCase):
         self.assertFalse(pg.reliable([], 10))
         self.assertFalse(pg.reliable([poses(1, 2, 3)], 4))
         self.assertFalse(pg.reliable([poses(*range(8))], 28))
+        self.assertFalse(pg.reliable([poses(*range(8)), poses(*range(8, 14)), poses(15, 16, 17)], 28))
         self.assertTrue(pg.reliable([poses(*range(8)), poses(*range(7, 15))], 28))
+
+    def test_opposite_ends_follow_texture_not_upload_order(self):
+        intr = np.array([1., 1., .5, .5])
+        cams = [fusion.Camera(i, intr, np.diag([1., -1., -1.]), np.array([0., 0., 1.]),
+                              np.ones((100, 100))) for i in range(3)]
+        photos = {i: np.zeros((100, 100, 3), np.uint8) for i in range(7)}
+        for i in range(3):
+            photos[i][:50] = (50, 110, 180)
+        photos[5][:] = (50, 110, 180)
+        masks = {i: np.full((100, 100), 255, np.uint8) for i in photos}
+        for i in (4, 6):
+            masks[i][50:] = 0
+        labels = dict.fromkeys(range(3, 7), "side")
+        shape = np.array([[-.25, -.5, 0], [.25, .5, .3]])
+        def hints():
+            return fusion.end_hints(cams, photos, masks, labels, shape)
+        self.assertEqual(hints(), {3: -1, 5: 1})
+        photos[3], photos[5] = photos[5], photos[3]
+        self.assertEqual(hints(), {3: 1, 5: -1})
+        photos[3].fill(0)
+        self.assertEqual(hints(), {})
 
     def test_wrongly_turned_photo_is_found(self):
         corners = np.array([[x, y, z] for x in (-.2, .2) for y in (-.5, .5) for z in (-.1, .1)])

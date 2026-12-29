@@ -18,6 +18,7 @@ type Job = {
   target?: Target
   weak: number
   weakAreaPercent?: number
+  faceGuided?: boolean
   orbitElevation?: [number, number]
   estimatedBase?: boolean
   fallback?: 'silhouette'
@@ -211,6 +212,7 @@ export function MultiView({ task, count, length, onLength, waiting }: Props) {
         <b>{(job.depth?.length ?? 0) + (job.outlines?.length ?? 0)}/{count} kare kullanıldı</b>
         <span>{job.depth?.length} derinlik</span>
         <span>{job.outlines?.length} yalnızca sınır</span>
+        {job.faceGuided && <span>Yapay zekâ destekli yüz hizalama</span>}
         <span>{job.triangles?.toLocaleString('tr-TR')} üçgen</span>
         {job.weakAreaPercent != null && <span title="Kırmızı üçgenlerin toplam yüzey alanındaki payı">
           Düşük güvenli alan %{job.weakAreaPercent.toLocaleString('tr-TR', { maximumFractionDigits: 2 })}

@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 
-def recover(base, normal, cams, depths, images, offsets, weights, cancel, spacing=.005):
+def recover(base, normal, cams, depths, images, offsets, weights, cancel, spacing=.005, measured=None):
     if len(cams) < 3:
         return
     # World-space tangent patches make foreshortened views comparable.
@@ -19,7 +19,8 @@ def recover(base, normal, cams, depths, images, offsets, weights, cancel, spacin
         if cancel.is_set():
             raise InterruptedError
         ids = np.arange(start, min(start+batch, len(base)))
-        ids = ids[(weights[:, ids] > 0).sum(0) < 5]
+        known = measured if measured is not None else weights
+        ids = ids[(known[:, ids] > 0).sum(0) < 5]
         if not len(ids):
             continue
         shape = (len(cams), len(ids), len(steps))
@@ -83,6 +84,9 @@ def recover(base, normal, cams, depths, images, offsets, weights, cancel, spacin
         agree[:, ~ok] = False
         agree[ref[ok], np.flatnonzero(ok)] = True
         shifts = np.interp(mean, np.arange(len(steps)), steps)
-        j, k = np.where(agree & (weights[:, ids] == 0))
+        # A triangulated patch supersedes interpolation, never a direct depth.
+        j, k = np.where(agree & (known[:, ids] == 0))
         offsets[j, ids[k]] = shifts[k]
         weights[j, ids[k]] = .75*angle[j, k]**2
+        if measured is not None:
+            measured[j, ids[k]] = True
