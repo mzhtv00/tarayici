@@ -15,6 +15,20 @@ function newId() {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
+const loopback = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]']
+const originKey = 'tarayici-phone-origin'
+
+function webOrigin(value: string) {
+  try {
+    const url = new URL(value)
+    return ['http:', 'https:'].includes(url.protocol) ? url.origin : ''
+  } catch { return '' }
+}
+
+function savedOrigin() {
+  try { return webOrigin(localStorage.getItem(originKey) ?? '') } catch { return '' }
+}
+
 function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [kind, setKind] = useState<Kind>('document')
@@ -23,13 +37,24 @@ function App() {
   const [files, setFiles] = useState<File[]>([])
   const [uploaded, setUploaded] = useState(0)
   const [apiOnline, setApiOnline] = useState<boolean | null>(null)
-  const [phoneOrigin, setPhoneOrigin] = useState('')
+  const [phoneOrigin, setPhoneOrigin] = useState(savedOrigin)
+  const [address, setAddress] = useState('')
+  const [addressError, setAddressError] = useState('')
   useEffect(() => {
-    request(API + '/health').then(r => r.json()).then(({ phoneOrigin }) => {
-      if (!phoneOrigin) return
-      const url = new URL(phoneOrigin)
-      if (['http:', 'https:'].includes(url.protocol)) setPhoneOrigin(url.origin)
-    }).catch(() => { /* The connection monitor handles API errors. */ })
+    let active = true
+    let timer = 0
+    // The page can load before the API is up. Ask until it answers once.
+    const load = async () => {
+      try {
+        const health = await (await request(API + '/health', {}, 6000)).json()
+        const origin = webOrigin(health.phoneOrigin ?? '')
+        if (active && origin) setPhoneOrigin(origin)
+      } catch {
+        if (active) timer = window.setTimeout(load, 2000)
+      }
+    }
+    void load()
+    return () => { active = false; window.clearTimeout(timer) }
   }, [])
   const id = session?.id
 
@@ -108,7 +133,21 @@ function App() {
     setBusy(false)
   }
 
-  const loopback = ['localhost', '127.0.0.1', '0.0.0.0', '[::1]']
+  function saveAddress() {
+    const text = address.trim()
+    const typed = webOrigin(/^https?:\/\//i.test(text) ? text : 'http://' + text)
+    if (!typed || loopback.includes(new URL(typed).hostname)) {
+      setAddressError('Bilgisayarın ağ adresini yaz. Örnek 192.168.1.20')
+      return
+    }
+    const url = new URL(typed)
+    // An IP without a port means this same server, reached over the network.
+    if (url.protocol === 'http:' && !url.port && !/:\d+\/?$/.test(text)) url.port = location.port
+    try { localStorage.setItem(originKey, url.origin) } catch { /* Private mode: keep it for this page. */ }
+    setAddressError('')
+    setPhoneOrigin(url.origin)
+  }
+
   const origin = !loopback.includes(location.hostname) ? location.origin
     : import.meta.env.VITE_PUBLIC_APP_URL || phoneOrigin || location.origin
   const phoneUrl = session ? origin + '/capture/' + session.id : ''
@@ -150,7 +189,13 @@ function App() {
           {session && localOnly ? <>
             <QrCode size={38} aria-hidden="true"/>
             <b className="qr-title">Bu adres yalnızca bu cihazda çalışır</b>
-            <p className="qr-sub">QR kod için bu sayfayı bilgisayarın Wi-Fi IP adresiyle veya HTTPS bağlantısıyla aç.</p>
+            <p className="qr-sub">QR kod için bilgisayarın Wi-Fi IP adresini yaz. Windows’ta PowerShell’de ipconfig komutu gösterir.</p>
+            <form className="address-form" onSubmit={e => { e.preventDefault(); saveAddress() }}>
+              <input aria-label="Bilgisayarın Wi-Fi IP adresi" aria-describedby="address-error" placeholder="192.168.1.20"
+                value={address} onChange={e => { setAddress(e.target.value); setAddressError('') }}/>
+              <button className="filter">QR göster</button>
+            </form>
+            <p id="address-error" className="qr-sub" aria-live="polite">{addressError}</p>
             <a className="session-code" href={'/capture/' + session.id} target="_blank" rel="noreferrer">Bu cihazda kamerayı aç ↗</a>
           </> : session ? <>
             <div className="qr-wrap"><QRCodeSVG value={phoneUrl} size={168} level="M" marginSize={4}/></div>

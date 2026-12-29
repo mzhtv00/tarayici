@@ -204,3 +204,5 @@ body:has(.mask-editor[open]) { overflow: hidden; }
 .document-review .ai-note { font-size: 13px; margin: 12px 0 18px; }
 .document-review select { max-width: 100%; }
 @media (max-width: 680px) { .export-choices > div { grid-template-columns: 1fr; } }
+.address-form { display: flex; gap: 8px; justify-content: center; margin: 8px 0 0; }
+.address-form input { width: 160px; min-height: 40px; padding: 0 10px; border: 1px solid #b9bcae; border-radius: 6px; font: inherit; font-size: 14px; }

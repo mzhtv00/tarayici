@@ -58,6 +58,19 @@ Küçük derinlik boşluklarında karşılıklı ölçümler ve yerel bir düzle
 8. Modeli sürükleyerek döndür ve büyüteçle incele. Hatalı karede **Düzelt** düğmesini aç. **Ekle** veya **Sil** ile maskeyi değiştir. **Modele uygula** hazır stereo model için kamera konumlarını ve derinlikleri yeniden hesaplar. **İlk sınıra dön** düzenlemeyi kaldırır. İçeriden silinen alan modelde delik açabilir.
 9. **Model uzunluğu** alanına nesnenin uzun ekseninin gerçek ölçüsünü milimetre olarak gir. Başlangıç değeri 100 mm’dir. **STL indir** önizlemeyle aynı ölçekteki modeli verir.
 
+### İşaretli kâğıtla tarama
+
+Düz siyah veya desensiz nesnelerde fotoğraflardan kamera yeri bulmak zordur. İşaretli kâğıt bu işi kolaylaştırır, nesnenin gerçek uzunluğunu ve masanın yüksekliğini de verir.
+
+1. http://localhost:8080/api/mat.pdf adresini aç (geliştirme modunda terminaldeki **Local** adresinin sonuna `/api/mat.pdf` ekle). A4 kâğıda **%100 / gerçek boyut** ile yazdır.
+2. Altındaki çizgiyi cetvelle ölç. 100 mm değilse model ölçüsü de aynı oranda sapar.
+3. Kâğıdı düz bir yere koy, nesneyi ortadaki boş alana yerleştir. **Tarama bitene kadar nesneyi kâğıdın üzerinde oynatma.** Nesneyi çevirmek istersen kâğıtla birlikte çevir.
+4. Farklı yüksekliklerden, nesnenin çevresinde en az 20 fotoğraf çek. Her karede kâğıttan en az beş işaret görünsün.
+
+Karelerin en az %40'ında işaretler okunursa kamera konumları kâğıttan hesaplanır ve ölçülen uzunluk **Model uzunluğu** alanına yazılır. Nesnenin kâğıtta yer değiştirdiği anlaşılırsa işaretler kullanılmaz ve normal eşleştirme yapılır. Kâğıda değen yüz düz kabul edilir. Alttaki girintiler için nesneyi ters çevirip ayrı bir tarama yap.
+
+`GET /api/sessions/<kimlik>/reconstruction` yanıtında `measuredLength` ölçülen uzunluğu (mm), `unseenAreaPercent` ise hiçbir fotoğrafta görünmeyen yüzeyin payını verir. İkinci sayı yüksekse nesnenin bir yanı, çoğunlukla altı, çekilmemiştir ve orada ölçü yanlış olabilir.
+
 ### Ayrıntılı modelin çalışma koşulları
 
 **Tüm kareler** için NVIDIA GPU ve COLMAP’ın ALIKED ve LightGlue destekli sürümü gerekir. Windows üzerinde yerel API, CUDA destekli COLMAP 4.2.1 ile denendi. Gerekirse `SCAN_COLMAP` ortam değişkenine çalıştırılabilir dosyanın tam yolunu ata. Docker ile çalıştırırken aşağıdaki GPU yapılandırmasını kullan.
@@ -149,7 +162,29 @@ Yeni bir Quick Tunnel başlattığında URL değişir; 4. adımdaki `SCAN_PUBLIC
 3. Basılı sayfalarda PDF, görüntü üzerinde aranabilir metin katmanı içerir. Görsel modelle okunan veya elle düzeltilen sayfalar seçilebilir dijital metin olarak dizilir. Word ve TXT çıktıları aynı metni kullanır.
 4. Oturum bağlantısını gizli tutun. Belge fotoğrafları, kırpma ayarları, kaydedilmiş metin ve obje taramaları Docker veri biriminde kalır. Bağlantıyı yeniden açıp metin seçeneğine geçtiğinizde son kayıt yüklenir. Yeni sayfa eklendiğinde veya kırpma değiştiğinde metni yeniden tanıtın. Eski sürüme ait indirme bağlantıları artık geçerli olmaz.
 
+## Güvenlik ve saklama
+
+Uygulama ev veya okul ağı için tasarlandı. Tarama bağlantısını bilen herkes o taramanın fotoğraflarını görebilir. İnternete açacaksan HTTPS kullan ve bir erişim kodu belirle. Ayarları proje kökündeki `.env` dosyasına yaz:
+
+| Ayar | Anlamı |
+|---|---|
+| `SCAN_ACCESS_CODE` | Yeni tarama açmak için kod ister. Tarayıcı parola penceresi açar, kullanıcı adı boş kalabilir. QR ile bağlanan telefondan istenmez. Boşsa kapalıdır. |
+| `SCAN_KEEP_DAYS` | Bu kadar gündür değişmeyen taramaları **kalıcı olarak siler**. `0` hiçbirini silmez. |
+| `SCAN_MAX_SESSIONS` | Saklanabilecek en fazla tarama sayısı. Varsayılan 500. |
+
+Bir taramayı bütün dosyalarıyla kalıcı olarak silmek için PowerShell'de adresteki `#` işaretinden sonraki kimliği kullan:
+
+```powershell
+Invoke-RestMethod -Method Delete http://localhost:8080/api/sessions/KIMLIK
+```
+
+Tek fotoğraf veya sayfa silmek için `DELETE /api/sessions/KIMLIK/captures/NUMARA?revision=SURUM` kullanılır. `SURUM`, `GET /api/sessions/KIMLIK` yanıtındaki `revision` değeridir. Bir taramada en fazla 200 fotoğraf olabilir.
+
+JPEG, PNG ve WebP yanında iPhone'un HEIC fotoğrafları da sunucuda okunur.
+
 ## Doğrulama
+
+`.github/workflows/test.yml` her gönderimde sunucu testlerini Tesseract ile birlikte çalıştırır ve arayüzü derler.
 
 Çalışan Docker servislerinde PowerShell ile aşağıdaki kontrolleri çalıştırabilirsiniz. HTTP testi iki örnek oturum oluşturur, sentetik görselleri yükler ve Nginx üzerinden çıktıların içeriğini kontrol eder.
 

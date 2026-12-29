@@ -274,10 +274,79 @@ def estimate_view(i, known, points, loops, aspect):
     return cam
 
 
-def register(groups, masks, photos):
+def outline_agreement(cam, points, loop):
+    """Overlap of the convex projected shape and the photographed outline."""
+    size = 256
+    drawn = []
+    for uv in (cam.project(points), loop):
+        canvas = np.zeros((size, size), np.uint8)
+        polygon = np.int32(np.clip(np.rint(uv * size), -4 * size, 5 * size))
+        cv2.fillConvexPoly(canvas, cv2.convexHull(polygon.reshape(-1, 1, 2)), 1)
+        drawn.append(canvas > 0)
+    return np.count_nonzero(drawn[0] & drawn[1]) / max(1, np.count_nonzero(drawn[0] | drawn[1]))
+
+
+def misplaced(cams, points, loops):
+    """Photos whose outline contradicts the shape that the other photos agree on."""
+    scores = np.array([outline_agreement(c, points, loops[c.number]) for c in cams])
+    limit = min(.82, np.median(scores) - .1)
+    worst = [c for _, c in sorted(zip(scores, cams), key=lambda item: item[0]) if _ < limit]
+    # Never discard so many photos that the remaining ones define the shape alone.
+    return worst[:max(0, min(len(cams) // 5, len(cams) - 3))]
+
+
+def join_group(group, used):
+    """Place a group through a photo it shares with the placed cameras. Needs no shape guess."""
+    placed = {c.number: c for c in used if c.depth is not None}
+    best = None
+    for cam in group:
+        ref = placed.get(cam.number)
+        if ref is None or cam.depth is None:
+            continue
+        depth = cv2.resize(cam.depth, ref.depth.shape[::-1], interpolation=cv2.INTER_NEAREST)
+        valid = (depth > 0) & (ref.depth > 0) & np.isfinite(depth) & np.isfinite(ref.depth)
+        count = np.count_nonzero(valid)
+        if count < 200 or (best and count <= best[0]):
+            continue
+        # Both depth maps show the same surface, so their ratio is the scale between the groups.
+        ratios = ref.depth[valid] / depth[valid]
+        scale = np.median(ratios)
+        if np.median(abs(ratios / scale - 1)) < .03:
+            best = count, scale, cam, ref
+    if best is None:
+        return []
+    _, scale, cam, ref = best
+    turn, offset = cam.rot.T @ ref.rot, cam.rot.T @ (ref.t / scale - cam.t)
+    result = []
+    for c in group:
+        if c.number not in {u.number for u in used}:
+            depth = None if c.depth is None else c.depth * scale
+            result.append(Camera(c.number, c.intr, c.rot @ turn, scale * (c.rot @ offset + c.t), depth,
+                                 primary=c.primary))
+    return result
+
+
+def register(groups, masks, photos, measured=()):
+    # Cameras in `measured` come from the marker sheet. A bad outline must not move them.
     loops = contours(masks)
     used, reference = [], None
-    for group in groups:
+    groups = sorted(groups, key=len, reverse=True)
+    waiting = list(groups)
+    while waiting:
+        # Groups sharing a photo with the placed ones go first. Their position is measured.
+        joined = []
+        for group in waiting:
+            if used:
+                joined = join_group([c for c in group if c.number in loops], used)
+                agreement = [outline_agreement(c, reference, loops[c.number]) for c in joined]
+                if joined and np.median(agreement) > .7:
+                    used.extend(joined)
+                    break
+                joined = []
+        if joined:
+            waiting = [g for g in waiting if g is not group]
+            continue
+        group = waiting.pop(0)
         possible = [c for c in group if c.number in loops and c.number not in {v.number for v in used}]
         if len(possible) < 3:
             continue
@@ -291,12 +360,70 @@ def register(groups, masks, photos):
             used.extend(align_group(reference, valid, loops, used, photos))
     if len(used) < 3:
         raise ValueError("En az üç güvenilir kamera konumu gerekli. Birbirine yakın açılardan daha fazla fotoğraf çek.")
-    silhouettes = []
-    for i in sorted(loops.keys() - {c.number for c in used}):
-        cam = estimate_view(i, used, reference, loops, masks[i].shape[1] / masks[i].shape[0])
-        if cam:
-            silhouettes.append(cam)
+    def shape(cams):
+        # Every placed outline narrows the shape, including the opposite side.
+        hull = rough_hull(cams, masks)
+        return support_points(hull) if len(hull) >= 80 else reference
+
+    def place(points):
+        found = (estimate_view(i, used, points, loops, masks[i].shape[1] / masks[i].shape[0])
+                 for i in sorted(loops.keys() - {c.number for c in used}))
+        return [cam for cam in found if cam]
+
+    if len(used) < len(loops):
+        reference = shape(used)
+    silhouettes = place(reference)
+    if silhouettes:
+        # The first pass fills in unseen sides. Position those photos again on the improved shape.
+        reference = shape(used + silhouettes)
+        silhouettes = place(reference)
+    wrong = {c.number for c in misplaced(used, reference, loops)} - set(measured)
+    if wrong:
+        used = [c for c in used if c.number not in wrong]
+        reference = shape(used + silhouettes)
+        silhouettes = place(reference)
     return used + silhouettes, reference
+
+
+def table_frame(cams, sheet, points):
+    """Stand the model upright on the marker sheet. Returns its table height and millimetres per unit."""
+    known = [(c, *sheet[c.number][1:]) for c in cams if c.number in sheet and sheet[c.number][0] is c]
+    if len(known) < 3:
+        return points, None, None
+    axes = Rotation.from_matrix([rot.T @ c.rot for c, rot, _ in known]).mean().as_matrix()
+    before = np.array([-rot.T @ t for _, rot, t in known])
+    after = np.array([-c.rot.T @ c.t for c, _, _ in known])
+    scale = np.linalg.norm(before - before.mean(0)) / np.linalg.norm(after - after.mean(0))
+    origin = before.mean(0) - scale * axes @ after.mean(0)
+    up = axes.T @ [0., 0., 1.]
+    flat = points - points.mean(0)
+    flat = flat - np.outer(flat @ up, up)
+    long = np.linalg.eigh(np.cov(flat.T))[1][:, -1]
+    long -= (long @ up) * up
+    long /= np.linalg.norm(long)
+    basis = np.stack([np.cross(long, up), long, up], axis=1)
+    for c in cams:
+        c.rot = c.rot @ basis
+    return points @ basis, float(-origin[2] / scale), float(scale)
+
+
+def unseen_area(vertices, faces, cams, base=None):
+    """Share of the surface that no photo faces. Its shape is a guess."""
+    corners = vertices[faces]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    if np.einsum("ij,ij->", corners[:, 0], normals) < 0:
+        normals = -normals
+    area = np.linalg.norm(normals, axis=1)
+    normals /= np.maximum(area[:, None], 1e-12)
+    middle = corners.mean(1)
+    seen = np.zeros(len(faces), bool)
+    for c in cams:
+        ray = -c.rot.T @ c.t - middle
+        seen |= (ray * normals).sum(1) > .1 * np.linalg.norm(ray, axis=1)
+    if base is not None:
+        # The side resting on the sheet is known to be flat.
+        seen |= (normals[:, 2] < -.7) & (middle[:, 2] < base + .04)
+    return round(float(100 * area[~seen].sum() / max(area.sum(), 1e-12)), 1)
 
 
 def orbit_frame(cameras, points):
@@ -580,8 +707,8 @@ def refine_surface(vertices, faces, normals, cameras, depths, photos, cancel, gr
     return surface - normal * smooth(amount, 1)[:, None], density
 
 
-def volume(cameras, masks, corrected, points, progress, cancel, photos, resolution=232, gray_frames=None, report=None):
-    orbit = orbit_frame(cameras, points)
+def volume(cameras, masks, corrected, points, progress, cancel, photos, resolution=232, gray_frames=None, report=None, base=None):
+    orbit = orbit_frame(cameras, points) if base is None else None
     if orbit is not None:
         axes, angles = orbit
         points = points @ axes
@@ -590,6 +717,8 @@ def volume(cameras, masks, corrected, points, progress, cancel, photos, resoluti
         if report is not None:
             report["orbitElevation"] = [round(float(angles.min())), round(float(angles.max()))]
     lo, hi = points.min(0) - .095, points.max(0) + .095
+    if base is not None:
+        lo[2] = max(lo[2], base - .05)
     resolution = min(resolution, int((8_500_000 / np.prod(hi - lo))**(1/3)))
     shape = np.ceil((hi - lo) * resolution).astype(int)
     if np.prod(shape) > 9_000_000:
@@ -629,7 +758,7 @@ def volume(cameras, masks, corrected, points, progress, cancel, photos, resoluti
             if np.count_nonzero(z) >= 40:
                 primary[c.number] = z
     carving = primary if len(primary) >= 3 else depths
-    plane = support_plane(cameras, carving)
+    plane = support_plane(cameras, carving) if base is None else np.array([0., 0., base])
     # Each slab fits OpenCV's coordinate limits independently of object size.
     yz = np.indices(tuple(shape[1:]), dtype=np.float32)
     y = (lo[1] + yz[0] / resolution).astype(np.float32)

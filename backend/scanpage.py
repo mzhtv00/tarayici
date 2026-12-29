@@ -153,6 +153,27 @@ def monochrome(image: np.ndarray, *, clean_corners=False) -> np.ndarray:
     return mask
 
 
+def upside_down(page):
+    """Text lines start at a shared margin and end unevenly. Turn only when both signs are clear."""
+    h,w = page.shape
+    core = page[h//30:h-h//30,w//30:w-w//30] == 0
+    rows = np.count_nonzero(core,axis=1) > .004*w
+    edges = np.flatnonzero(np.diff(np.r_[0,rows.astype(np.int8),0]))
+    starts, ends = [], []
+    for top,bottom in edges.reshape(-1,2):
+        ink = np.flatnonzero(core[top:bottom].any(axis=0))
+        # Skip specks, ruled lines, and pictures.
+        if h/220 < bottom-top < h/18 and ink[-1]-ink[0] > .08*w:
+            starts.append(ink[0])
+            ends.append(core.shape[1]-1-ink[-1])
+    if len(starts) < 8:
+        return False
+    def ragged(values):
+        return np.mean(np.abs(np.array(values)-np.median(values)) > .02*w)
+    left, right = np.array_split(core,2,axis=1)
+    return bool(ragged(ends) < .25 and ragged(starts) > ragged(ends)+.25 and right.sum() > 1.05*left.sum())
+
+
 def portrait_turns(page):
     if page.shape[1] > page.shape[0]:
         # Compare the two portrait rotations without running a text model.
@@ -164,7 +185,7 @@ def portrait_turns(page):
         if right.sum() > 1.12 * left.sum():
             return 3
         return 1
-    return 0
+    return 2 if upside_down(page) else 0
 
 
 def portrait_scan(image: np.ndarray, turns=None) -> np.ndarray:

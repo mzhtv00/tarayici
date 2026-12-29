@@ -13,6 +13,11 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
+if __package__:
+    from . import mat
+else:
+    import mat
+
 
 def image_mask(view, width, height):
     mask = np.zeros((height, width), np.uint8)
@@ -53,7 +58,16 @@ def read_depth(path):
         return np.fromfile(fh, dtype="<f4").reshape(h, w)
 
 
-def run(work, name, cancel, monitor=None, **options):
+def downloading(log):
+    # COLMAP fetches its matching models on first use. Its log ends with the URL meanwhile.
+    try:
+        lines = log.read_bytes()[-2000:].decode("utf8", "replace").strip().splitlines()
+    except OSError:
+        return False
+    return bool(lines) and "Downloading file from" in lines[-1]
+
+
+def run(work, name, cancel, monitor=None, notice=None, **options):
     exe = shutil.which(os.environ.get("SCAN_COLMAP", "colmap"))
     if not exe:
         raise ValueError("Ayrıntılı tarama için sunucuda CUDA destekli COLMAP 4.2 gerekli.")
@@ -69,7 +83,9 @@ def run(work, name, cancel, monitor=None, **options):
             while process.poll() is None:
                 if cancel.wait(.35):
                     raise InterruptedError
-                if monitor:
+                if notice and downloading(log):
+                    notice("COLMAP modeli ilk kullanım için indiriliyor. İnternet hızına göre birkaç dakika sürebilir")
+                elif monitor:
                     monitor()
                 if time.monotonic() > deadline:
                     raise ValueError("İşlem zaman sınırını aştı. Daha küçük bir fotoğraf grubu kullan.")
@@ -78,6 +94,8 @@ def run(work, name, cancel, monitor=None, **options):
                 process.kill()
                 process.wait()
     if process.returncode:
+        if b"Download failed" in log.read_bytes():
+            raise ValueError("COLMAP modeli indirilemedi. İnternet bağlantısını kontrol edip tekrar dene.")
         if name == "mapper":
             raise ValueError("Kareler ortak bir konuma yerleşmedi. Ara açılar ve daha belirgin yüzey ayrıntıları gerekli.")
         if name == "patch_match_stereo":
@@ -155,8 +173,27 @@ def estimate(work, files, views, progress, cancel):
     images, db = work / "images", work / "features.db"
     progress(3, "Fotoğraflar ve nesne sınırları hazırlanıyor")
     shared = prepare(work, files, views)
+    marked = sheet_group(work, files, views, progress)
+    if marked and len(marked[1]) == len(files):
+        progress(46, "Kamera konumları işaretli kâğıttan hesaplandı")
+        return [marked]
+    progress(5, "Belirgin yüzey noktaları eşleştiriliyor")
+    sift = work / "sift.db"
+    run(work, "feature_extractor", cancel, database_path=sift, image_path=images,
+        ImageReader__mask_path=work / "wide", ImageReader__single_camera=int(shared),
+        ImageReader__camera_model="SIMPLE_PINHOLE", ImageReader__default_focal_length_factor=.82,
+        SiftExtraction__peak_threshold=.004)
+    run(work, "exhaustive_matcher", cancel, database_path=sift, TwoViewGeometry__min_num_inliers=10)
+    # Strict rules leave a doubtful photo out instead of placing it on the wrong side.
+    # Photos left out are positioned later from their outlines.
+    groups = solve(work, images, sift, cancel, "sparse-sift", strict=True)
+    if marked:
+        groups.insert(0, marked)
+    if marked or reliable(groups, len(files)):
+        progress(46, "Kamera konumları ve bakış açıları hesaplandı")
+        return useful(groups)
     progress(8, "Yüzey noktaları aranıyor")
-    run(work, "feature_extractor", cancel, database_path=db, image_path=images,
+    run(work, "feature_extractor", cancel, notice=lambda text: progress(8, text), database_path=db, image_path=images,
         ImageReader__mask_path=work / "masks", ImageReader__single_camera=int(shared),
         ImageReader__camera_model="SIMPLE_PINHOLE", ImageReader__default_focal_length_factor=.82,
         FeatureExtraction__type="ALIKED_N16ROT", FeatureExtraction__use_gpu=0,
@@ -172,27 +209,56 @@ def estimate(work, files, views, progress, cancel):
         except sqlite3.Error:
             pass
 
-    run(work, "exhaustive_matcher", cancel, monitor=count_pairs, database_path=db, TwoViewGeometry__min_num_inliers=10,
+    run(work, "exhaustive_matcher", cancel, monitor=count_pairs, notice=lambda text: progress(18, text), database_path=db, TwoViewGeometry__min_num_inliers=10,
         FeatureMatching__type="ALIKED_LIGHTGLUE", FeatureMatching__use_gpu=0, FeatureMatching__num_threads=3)
     progress(43, "Döndürülmüş karelerin eşleşmeleri kontrol ediliyor")
-    sift = work / "sift.db"
-    run(work, "feature_extractor", cancel, database_path=sift, image_path=images,
-        ImageReader__mask_path=work / "wide", ImageReader__single_camera=int(shared),
-        ImageReader__camera_model="SIMPLE_PINHOLE", ImageReader__default_focal_length_factor=.82,
-        SiftExtraction__peak_threshold=.004)
-    run(work, "exhaustive_matcher", cancel, database_path=sift, TwoViewGeometry__min_num_inliers=10)
     add_rotated_matches(db, sift)
     progress(46, "Kamera konumları ve bakış açıları hesaplanıyor")
-    return solve(work, images, db, cancel)
+    return useful(solve(work, images, db, cancel))
 
 
-def solve(work, images, db, cancel):
-    sparse = work / "sparse"
+def sheet_group(work, files, views, progress):
+    """Measured cameras when most photos show the marker sheet and the subject stayed in place."""
+    if sum(v.get("marks", 0) >= mat.MIN_MARKERS for v in views) < 4:
+        return None
+    progress(4, "İşaretli kâğıt okunuyor")
+    poses = mat.solve(files, views)
+    if len(poses) < max(4, .4 * len(files)) or not mat.consistent(poses, views):
+        return None
+    folder = mat.write_model(work / "sparse-mat" / "mat", poses, {v["number"]: f.name for f, v in zip(files, views)})
+    return folder, {number: pose[:3] for number, pose in poses.items()}
+
+
+def useful(groups):
+    """Drop groups whose photos are all in earlier ones. Their depth maps would be computed twice."""
+    seen, result = set(), []
+    for folder, poses in groups:
+        if poses.keys() - seen:
+            result.append((folder, poses))
+            seen |= poses.keys()
+    return result
+
+
+def reliable(groups, total):
+    """Enough photos placed by strict matching to skip the slow learned matcher."""
+    placed = set().union(*(poses for _, poses in groups)) if groups else set()
+    return len(placed) >= max(6, .5 * total)
+
+
+def solve(work, images, db, cancel, name="sparse", strict=False):
+    sparse = work / name
     sparse.mkdir(exist_ok=True)
-    run(work, "mapper", cancel, database_path=db, image_path=images, output_path=sparse,
-        Mapper__min_model_size=3, Mapper__init_min_num_inliers=30, Mapper__abs_pose_min_num_inliers=9,
-        Mapper__min_num_matches=19, Mapper__init_min_tri_angle=8, Mapper__min_focal_length_ratio=.5,
-        Mapper__max_focal_length_ratio=1.6, Mapper__random_seed=7, Mapper__tri_ignore_two_view_tracks=0)
+    rules = {} if strict else dict(
+        Mapper__init_min_num_inliers=30, Mapper__abs_pose_min_num_inliers=9, Mapper__min_num_matches=19,
+        Mapper__init_min_tri_angle=8, Mapper__tri_ignore_two_view_tracks=0)
+    try:
+        run(work, "mapper", cancel, database_path=db, image_path=images, output_path=sparse,
+            Mapper__min_model_size=3, Mapper__min_focal_length_ratio=.5,
+            Mapper__max_focal_length_ratio=1.6, Mapper__random_seed=7, **rules)
+    except ValueError:
+        if strict:
+            return []
+        raise
     groups = []
     for folder in sorted(sparse.iterdir()):
         if not (folder / "images.bin").exists():

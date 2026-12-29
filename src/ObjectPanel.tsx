@@ -181,6 +181,7 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
   }
 
   const usable = views.filter(view => view.state === 'ok')
+  const weakOutlines = views.filter(view => view.outline && !view.segmenter && !view.corrected).length
   const segmented = views.filter(view => view.segmenter === 'birefnet' && !view.corrected).length
   const pending = views.filter(view => view.state !== 'ok' || (multi && task.job?.omitted?.includes(view.number)))
   const message = loadError ? 'Fotoğraflar yüklenemedi. Yeniden bağlanılıyor…'
@@ -260,6 +261,7 @@ export function ObjectPanel({ session, uploading }: { session: Session; uploadin
           {pendingOnly ? 'Tümünü göster' : 'Kontrol et (' + pending.length + ')'}
         </button>
       </div>
+      {weakOutlines > 0 && <p className="scan-note" role="status"><strong>{weakOutlines} karede yedek algılayıcı kullanıldı.</strong> BiRefNet kurulu değil veya bu karelerde sonuç vermedi. Yeşil çizgileri tek tek kontrol et. Docker dışında çalıştırıyorsan python backend/install_segmenter.py komutunu bir kez çalıştırıp sunucuyu yeniden aç.</p>}
       {segmented > 0 && <p className="scan-note">BiRefNet Lite · {segmented} karede nesne sınırları bu bilgisayarda ayrıldı. Gölge veya zemin çizgisi yeşil alanın içinde kalırsa Düzelt’e dokun.</p>}
       <p className="scan-note">{multi ? running ? 'Hesaplama bitince sınırları düzeltebilirsin. Yeni fotoğraf eklemek işlemi durdurur.' :
         'Yeşil çizgiyi kontrol et. Düzeltme kaydedilince hazır model yenilenir.' :

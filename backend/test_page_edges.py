@@ -4,9 +4,9 @@ import cv2
 import numpy as np
 
 if __package__:
-    from .scanpage import paper_outline, rectify, portrait_scan
+    from .scanpage import monochrome, paper_outline, portrait_scan, portrait_turns, rectify
 else:
-    from scanpage import paper_outline, rectify, portrait_scan
+    from scanpage import monochrome, paper_outline, portrait_scan, portrait_turns, rectify
 
 
 def sample(background,quad,shade=0,table=False):
@@ -62,3 +62,18 @@ class PageEdges(unittest.TestCase):
         out = portrait_scan(rectify(image))
         self.assertLess(np.mean(out[:40]==0),.01)
         self.assertGreater(np.sum(out[40:120]==0),120)
+
+    def test_upside_down_page_is_turned(self):
+        def page(align):
+            sheet = np.full((1400,1000,3),240,np.uint8)
+            for i,y in enumerate(range(110,1300,48)):
+                text = "sample line of text"[:7+(i*5)%13]
+                width = cv2.getTextSize(text,cv2.FONT_HERSHEY_SIMPLEX,1.3,2)[0][0]
+                x = dict(left=80,centre=(1000-width)//2)[align]
+                cv2.putText(sheet,text,(x,y),cv2.FONT_HERSHEY_SIMPLEX,1.3,(30,30,30),2)
+            return monochrome(sheet)
+        left = page("left")
+        self.assertEqual(portrait_turns(left),0)
+        self.assertEqual(portrait_turns(np.ascontiguousarray(np.rot90(left,2))),2)
+        # Without a clear margin the photo keeps the direction it was taken in.
+        self.assertEqual(portrait_turns(np.ascontiguousarray(np.rot90(page("centre"),2))),0)
