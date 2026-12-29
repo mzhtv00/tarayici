@@ -1,15 +1,130 @@
 # Tarayıcı
 
-Telefondan veya bilgisayardan belgeyi aranabilir PDF, Word ve metne dönüştürür. Obje taramasında fotoğrafları eşleştirir, derinliği ve siluetleri birleştirerek STL üretir.
+Telefon veya bilgisayar tarayıcısından belge ve nesne tarayabilirsin. Belgeleri siyah-beyaz PDF olarak kaydedebilir, tanınan metni düzenleyip PDF, DOCX veya TXT olarak indirebilirsin. Nesne fotoğraflarından STL modeli oluşturabilir, zayıf bölgeleri yeniden çekebilirsin.
 
-## Teknoloji seçimi
+**İlk kez kuruyorsan** aşağıdaki 1–5. adımları sırayla uygula. **Daha önce kurduysan** [sonraki açılışlara](#sonraki-açılışlar) geç. Komutlar Windows PowerShell içindir.
 
-- **React + TypeScript + Vite:** küçük ve hızlı web arayüzü, mobil tarayıcı uyumu.
-- **FastAPI + OpenCV:** görsel kabulü, belge perspektif düzeltme ve görüntü iyileştirme.
-- **Tesseract OCR (tur+eng) + ReportLab** ile aranabilir PDF oluşturma.
-- **python-docx:** OCR metnini düzenlenebilir Word belgesi olarak verme.
-- **Docker Compose:** web ve API'yi tek komutla başlatma.
-- **QR kod:** telefon tarayıcısını aynı tarama oturumuna bağlama.
+## İlk kurulum
+
+### 1. Kullanacağın özellikleri seç
+
+| İhtiyaç | Kurulum |
+|---|---|
+| Görüntü PDF, basılı metin tanıma, hızlı 3D taslak | Temel Docker kurulumu (CPU) |
+| Fotoğraflardan ayrıntılı derinlik ölçümü ve STL | NVIDIA GPU destekli Docker kurulumu (COLMAP) |
+| El yazısı, kod okuma ve 3D yüz hizalama desteği | Seçtiğin kuruluma ek olarak yerel Ollama ve `qwen3.5:4b`. Yüz hizalama ayrıntılı 3D işleminde kullanılır. |
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) kur ve aç. Windows'ta WSL 2 tabanlı Linux kapsayıcılarını kullan. GPU seçeneği için CUDA destekli NVIDIA ekran kartı ve uygun Windows sürücüsü gerekir.
+- Git ile indireceksen [Git for Windows](https://git-scm.com/download/win) kur. ZIP kullanıyorsan Git gerekmez.
+- Docker ile çalışırken bilgisayara ayrıca Python, Node.js, Tesseract veya COLMAP kurman gerekmez. İlk derleme ve model indirmeleri için internet gerekir. Yerel modeller için ücretli API anahtarı gerekmez.
+
+PowerShell'i aç ve Docker bağlantısını kontrol et.
+
+```powershell
+docker version
+docker compose version
+```
+
+İlk komutta hem `Client` hem `Server` bilgisi görünmeli. Sunucuya erişilemiyorsa Docker Desktop'ın açılmasını bekle.
+
+### 2. Projeyi indir ve klasörü aç
+
+**Git ile** aşağıdaki komutları çalıştır.
+
+```powershell
+git clone https://github.com/mzhtv00/tarayici.git
+Set-Location .\tarayici
+```
+
+**ZIP ile** [main dalını indir](https://github.com/mzhtv00/tarayici/archive/refs/heads/main.zip), arşivi çıkar ve içinde `docker-compose.yml` bulunan klasörde Terminal aç. Arşivin dış klasöründe kalma.
+
+Sonraki komutları bu klasörde çalıştır. Aşağıdaki kontrol `True` döndürmeli.
+
+```powershell
+Test-Path .\docker-compose.yml
+```
+
+İlk kurulumda `.env` oluşturmak zorunlu değil. Docker, taramaları proje adına bağlı bir veri biriminde saklar. Kurduktan sonra klasörün adını değiştirirsen farklı bir veri birimi açılabilir.
+
+### 3. İsteğe bağlı yerel yapay zekâyı hazırla
+
+[Ollama](https://ollama.com/download/windows) uygulamasını Windows'a kur ve aç. PowerShell'i yeniden açtıysan proje klasörüne dön.
+
+```powershell
+ollama pull qwen3.5:4b
+ollama list
+```
+
+Listede `qwen3.5:4b` görünmeli. Modeli bir kez indirmek yeterli. Bağlantı hatası alırsan ayrı bir PowerShell penceresinde `ollama serve` çalıştır, pencereyi açık bırak ve ilk pencereden tekrar dene. Ollama zaten çalışıyorsa ikinci kez başlatma.
+
+### 4. Docker imajlarını oluştur ve çalıştır
+
+**Aşağıdaki iki seçenekten yalnızca birini çalıştır.** İlk derlemede bağımlılıklar ve BiRefNet Lite modeli indirilir. Windows başlatıcısı bu derlemeyi yapmaz.
+
+#### A. NVIDIA GPU ile ayrıntılı 3D
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build -d
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec -T backend nvidia-smi -L
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec -T backend colmap -h
+```
+
+İkinci komutta ekran kartının adı, üçüncü komutta CUDA destekli COLMAP bilgisi görünmeli. GPU kurulumu belge taramayı da içerir. İlk ayrıntılı taramada ek eşleştirme modelleri indirilebilir.
+
+#### B. Temel kurulum (CPU)
+
+```powershell
+docker compose up --build -d
+```
+
+Bu kurulumda COLMAP bulunmaz. Belge tarama ve **Hızlı taslak** kullanılabilir. Ayrıntılı taramada yalnızca dış hatlardan yaklaşık model çıkabilir.
+
+### 5. Çalıştığını doğrula
+
+```powershell
+docker compose ps
+(Invoke-RestMethod http://localhost:8080/api/health).ok
+```
+
+`backend` ve `web` çalışıyor olmalı. Sağlık kontrolü `True` döndüğünde [uygulamayı aç](http://localhost:8080). Bu kontrol API'yi doğrular. Ollama'yı ayrıca denemek için **Belge tara** ile örnek bir el yazısı yükle ve metni tanıt. İlk denemede Ollama kullanmadan **Siyah-beyaz PDF** de indirebilirsin.
+
+## Sonraki açılışlar
+
+- **GPU ve Ollama kurulu Windows bilgisayarda** proje içindeki [Tarayici-Sunum.bat](Tarayici-Sunum.bat) dosyasına çift tıkla. Masaüstünden kullanmak için dosyaya kısayol oluştur. Başlatıcı Docker Desktop ve Ollama'yı kontrol eder, gerekirse başlatır, uygulamayı açar ve Docker içinden modele deneme isteği gönderir. **Sunuma hazir** mesajını bekle. Eksik imaj veya model indirmez.
+- **CPU ve Ollama kullanıyorsan** proje klasöründe `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\sunum.ps1 -Cpu -OpenBrowser` çalıştır. BAT varsayılan olarak GPU seçer.
+- **Ollama kullanmıyorsan** Docker Desktop'ı aç, daha önce durdurduğun kapsayıcılar için `docker compose start` çalıştır ve [localhost:8080](http://localhost:8080) adresine git.
+- **Durdurmak için** `docker compose stop` çalıştır. Taramaları korumak istiyorsan veri birimlerini silme.
+- **Güncellemek için** Git ile kurduysan `git pull --ff-only` çalıştır ve 4. adımdaki kendi derleme komutunu tekrarla. GPU kullanıyorsan iki Compose dosyasını da belirt. ZIP ile kurduysan yeni sürümü indirirken önceki proje adını ve yerel ayarlarını koru.
+
+## Telefonu QR kodla bağlama
+
+### Aynı ağdan galeriyi kullanma
+
+1. Bilgisayar ve telefonu aynı Wi-Fi ağına bağla. Bilgisayarda `ipconfig` çalıştırıp etkin ağ bağdaştırıcısının IPv4 adresini bul.
+2. Bilgisayarda örneğin `http://192.168.1.20:8080` adresini kendi IP adresinle aç. Alternatif olarak uygulama IP adresini sorarsa o alana yaz.
+3. Belge veya obje oturumu başlat. Telefonla QR kodu okut. **Galeriden fotoğraf seç** ile birden fazla fotoğraf yükleyebilirsin.
+4. Bağlantı kurulmazsa aynı adresi telefon tarayıcısında doğrudan dene. Misafir ağları cihazlar arası erişimi engelleyebilir. Telefonda `localhost` telefonun kendisidir. `0.0.0.0` sunucunun dinleme adresidir.
+
+### Canlı kamera için HTTPS
+
+Telefon tarayıcısı canlı kamera izni için HTTPS isteyebilir. Kendi HTTPS adresin varsa bilgisayarda o adresi açarak QR oluştur. Geçici bir deneme için aşağıdaki yöntem Docker'daki uygulamayı dışarıya açar. **Özel belgeler kullanma, oturum bağlantısını paylaşma ve önce erişim kodu ayarla.** [Güvenlik ve saklama](#güvenlik-ve-saklama) bölümüne bak.
+
+1. PowerShell'de `winget install -e --id Cloudflare.cloudflared` çalıştır. Yeni bir terminalde `cloudflared --version` ile kontrol et.
+2. Uygulama çalışırken `cloudflared tunnel --url http://127.0.0.1:8080` komutunu çalıştır.
+3. Terminalde çıkan `https://…trycloudflare.com` adresini **bilgisayarda** aç. Bu sayfadan yeni oturum başlat, QR kodu telefonla okut ve kamera izni ver.
+4. Tünel penceresini kullanım boyunca açık tut. Bitince `Ctrl+C` ile kapat. Yeni tünelde adres değişirse QR kodu yeniden oluştur.
+
+## Sorun giderme
+
+| Belirti | Kontrol |
+|---|---|
+| Compose dosyası veya `package.json` bulunamadı | Proje klasörünü aç. `Get-ChildItem` çıktısında iki dosyayı da görmelisin. |
+| Site açılmıyor veya API çevrimdışı | Docker Desktop'ı aç. `docker compose ps` ve `docker compose logs --tail 50 backend web` çalıştır. Docker arayüzü 8080 portundadır. |
+| Ollama bağlantısı reddedildi | `(Invoke-RestMethod http://127.0.0.1:11434/api/tags).models.name` ile kontrol et. Yanıt yoksa Ollama'yı aç. Model eksikse 3. adımı tekrarla. |
+| `ollama serve` port kullanımda diyor | Önce yukarıdaki adresi kontrol et. Model listesi geliyorsa çalışan sunucuyu kullan. |
+| Docker içinden Ollama'ya erişilemiyor | Docker Desktop'ta iki servis adresi de varsayılan olarak `http://host.docker.internal:11434` kullanır. Özel port kullanıyorsan aşağıdaki ayarları kontrol et. |
+| GPU bulunamıyor veya yalnızca yaklaşık model oluşuyor | 4A'daki iki kontrolü çalıştır. GPU çalışıyorsa örtüşen, net ve farklı açılı kareler ekle. |
+| İnternetsiz sunumda model eksik | Önceden internet varken hem el yazısı hem ayrıntılı 3D işlemini bir kez tamamla. Başlatıcı hazır imajları ve yerel modeli kullanır. |
 
 ## Belge çıktısı
 
@@ -23,8 +138,6 @@ Belge oturumunda sayfaları yükle veya telefonla çek. İki seçenek arasında 
 - **Yapay zekâ ile metne dönüştür** seçeneğinde **Metni tanı ve incele** düğmesine bas. Dilersen **Metni düzenle** ile değişiklik yapıp kaydet. PDF veya Word (DOCX) çıktısını indir. Tanıma %100 doğru olmayabilir. Sonucu kaynak görselle karşılaştır.
 
 ## El yazısı ve kaynak kod
-
-Windows'ta Ollama'yı aç. Servis çalışmıyorsa PowerShell'de `ollama serve` komutunu açık bırak. `ollama list` çıktısında `qwen3.5:4b` yoksa bir defa `ollama pull qwen3.5:4b` çalıştır. Docker Desktop, Windows'taki Ollama'ya `host.docker.internal:11434` üzerinden bağlanır. 11434 portu başka bir program tarafından kullanılıyorsa Ollama'yı `$env:OLLAMA_HOST='127.0.0.1:11435'; ollama serve` ile 11435 portunda başlatıp proje kökünde `.env` dosyasına `OCR_OLLAMA_URL=http://host.docker.internal:11435` satırını ekleyebilirsin. Docker dışında varsayılan adres `127.0.0.1:11434`. Yerel görsel modeli `OCR_MODEL` ile seçebilirsin.
 
 **Belge tara → Metni tanı ve incele** ile başla. Otomatik mod dört yöndeki okumayı karşılaştırır. Kod yapısı veya çok sayıda düşük güvenli kelime görürse sayfayı yerel görsel modele iletir. El yazısı ve kod modunda model her sayfada kullanılır. Basılı metin modu yalnızca Tesseract kullanır.
 
@@ -40,7 +153,7 @@ Sarı işaretler kontrol önerisidir. İşaretlenmemiş bölümlerde de eksik ve
 
 ## 3D obje taraması
 
-Canlı önizleme U²-Net ile çalışır. Kaydedilen her yeni fotoğrafı [BiRefNet Lite 512](backend/models/README.md) yerelde inceler. Renk geçişleriyle karşılaştırılan sınırlar, nesneye karışan gölgeleri azaltır. BiRefNet çekim ekranında sonuç vermediğinde sistem daha yakın bir kırpma deneyebilir. Model yalnızca nesne sınırlarını ayırır. Fotoğraflar bir yapay zekâ servisine gönderilmez, API anahtarı gerekmez. Önceki oturumlarda kaydedilen sınırlar otomatik değiştirilmez. Yeni sınırlarla taramak için fotoğrafları yeni oturuma yükle.
+Canlı önizleme U²-Net ile çalışır. Kaydedilen her yeni fotoğrafı [BiRefNet Lite 512](backend/models/README.md) yerelde inceler. Renk geçişleriyle karşılaştırılan sınırlar, nesneye karışan gölgeleri azaltır. BiRefNet çekim ekranında sonuç vermediğinde sistem daha yakın bir kırpma deneyebilir. Model yalnızca nesne sınırlarını ayırır. Varsayılan ayarlarda görseller yerelde işlenir. Önceki oturumlarda kaydedilen sınırlar otomatik değiştirilmez. Yeni sınırlarla taramak için fotoğrafları yeni oturuma yükle.
 
 3D önizlemede **Tüm kareler** kamera konumları ve derinlik ölçümleri için COLMAP kullanır. **Hızlı taslak** iki veya üç görünüşten yaklaşık bir model çıkarır. Elle düzeltilen sınırlar önceliklidir.
 
@@ -56,7 +169,7 @@ Küçük derinlik boşluklarında karşılıklı ölçümler ve yerel bir düzle
 6. İşlem ilerledikçe aşama ve fotoğraf çifti sayısı gösterilir. İşlem sırasında yeni fotoğraf eklemek veya sınır değiştirmek mevcut hesaplamayı durdurur. Yeni çekimleri bitirdikten sonra tekrar başlat. Sayfayı kapatsan da yerel sunucu çalıştığı sürece işlem devam eder.
 7. **Derinlik** işaretli fotoğraflarda nesne üzerinde geçerli stereo örnekler bulundu. **Yalnızca sınır** işaretli kareler, derinlikleri güvenilir olmadığı için dış şekli sınırlar. **Eşleşmedi** işaretli fotoğraflar modele katılmaz. İlk çekimde verilen uyarı ile son eşleştirme sonucu farklı olabilir.
 8. Modeli sürükleyerek döndür ve büyüteçle incele. Hatalı karede **Düzelt** düğmesini aç. **Ekle** veya **Sil** ile maskeyi değiştir. **Modele uygula** hazır stereo model için kamera konumlarını ve derinlikleri yeniden hesaplar. **İlk sınıra dön** düzenlemeyi kaldırır. İçeriden silinen alan modelde delik açabilir.
-9. **Model uzunluğu** alanına nesnenin uzun ekseninin gerçek ölçüsünü milimetre olarak gir. Başlangıç değeri 100 mm’dir. **STL indir** önizlemeyle aynı ölçekteki modeli verir.
+9. **Model uzunluğu** alanına nesnenin uzun ekseninin gerçek ölçüsünü milimetre olarak gir. Ölçüm yoksa başlangıç değeri 100 mm’dir. **STL indir** önizlemeyle aynı ölçekteki modeli verir.
 
 ### İşaretli kâğıtla tarama
 
@@ -71,23 +184,11 @@ Karelerin en az %40'ında işaretler okunursa kamera konumları kâğıttan hesa
 
 `GET /api/sessions/<kimlik>/reconstruction` yanıtında `measuredLength` ölçülen uzunluğu (mm), `unseenAreaPercent` ise hiçbir fotoğrafta görünmeyen yüzeyin payını verir. İkinci sayı yüksekse nesnenin bir yanı, çoğunlukla altı, çekilmemiştir ve orada ölçü yanlış olabilir.
 
-### Ayrıntılı modelin çalışma koşulları
+### Yüz hizalama ve derinlik
 
-**Tüm kareler** için NVIDIA GPU ve COLMAP’ın ALIKED ve LightGlue destekli sürümü gerekir. Windows üzerinde yerel API, CUDA destekli COLMAP 4.2.1 ile denendi. Gerekirse `SCAN_COLMAP` ortam değişkenine çalıştırılabilir dosyanın tam yolunu ata. Docker ile çalıştırırken aşağıdaki GPU yapılandırmasını kullan.
+Kamera konumları tek bir grupta eşleşmediğinde ve işaretli kâğıt kullanılmadığında sistem yerel Ollama'dan üst, alt ve yan yüz tahminleri alabilir. Aynı gruptaki çekimleri, görüntü benzerliğini ve ölçülmüş yüzeylerin renklerini karşılaştırır. Bu kontroller ön ve arka görünümlerin aynı yöne yerleşmesini azaltır. Simetrik veya tek renkli nesnelerde yön hâlâ belirsiz kalabilir. **Yapay zekâ destekli yüz hizalama** etiketi, tahminlerin yerleştirmede kullanıldığını gösterir.
 
-### Docker ile ayrıntılı 3D tarama
-
-Windows'ta NVIDIA sürücüsü ve WSL 2 tabanlı Docker Desktop Linux motoru çalışırken proje kökünde PowerShell aç.
-
-```powershell
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up --build -d
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec backend nvidia-smi -L
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml exec backend colmap -h
-```
-
-Node.js kuruluysa ilk komutun kısayolu `npm run docker:gpu`. Tarayıcıda http://localhost:8080 adresini aç. **3D obje tara → Tüm kareler** ile fotoğrafları işle. İlk çalıştırmada COLMAP model ağırlıklarını internetten indirir. Model önbelleği `colmap-cache`, taramalar `scan-data` biriminde kalır. Windows'taki `backend/uploads` klasörü ayrı tutulur.
-
-GPU yapılandırması yalnızca arka ucu değiştirir. ALIKED ve LightGlue işlemcide, PatchMatch derinlik ölçümü NVIDIA GPU'da çalışır. Günlükleri `docker compose logs -f backend` ile izle. Durdurmak için `docker compose stop`, tekrar açmak için `docker compose start` kullan. Tekrar derlerken iki Compose dosyasını da belirt. Yalnızca temel dosya ile `up --build` çalıştırmak GPU desteği olmayan kuruluma döner.
+Ollama erişilemezse geometrik eşleştirme devam eder. Modelin şeklini fotoğraflardaki sınırlar ve derinlik ölçümleri belirler. Sistem farklı çekim gruplarını birleştirir, eksik derinlikler için başka açılardan doğrulama arar. Stereo ölçüm başarısız olursa **Yaklaşık AI modeli** uyarısıyla yalnızca siluetlerden oluşturulmuş bir sonuç sunabilir. Bu çıktı iç girintileri güvenilir biçimde ölçmez.
 
 Arka uç [COLMAP nesne maskeleri](https://colmap.github.io/faq.html#mask-image-regions) ile eşleştirme yapar. Döndürülmüş kareleri birleştirmek için SIFT eşleşmelerini ekler. Kamera konumlarını çözer, ekran kartında PatchMatch çalıştırır ve [derinlik haritalarını](https://colmap.github.io/format.html#depth-and-normal-maps) sınırlarla ortak bir hacimde birleştirir. Ayrı çekim grupları varsa yönleri, renkleri ve siluetleri karşılaştırır. Kamera konumları ve derinlikler oturum klasöründe saklanır. Yeni fotoğraf eklendiğinde hesaplama yenilenir.
 
@@ -97,74 +198,24 @@ Yüzey ayrıntısı için aynı bölgenin birden fazla açıdan görünmesi gere
 
 **Hızlı taslak** sekmesi, iki veya üç dik görünüşün siluetlerini kesiştirir. Üst görünüşte nesnenin önü aşağıya, yan görünüşte sağa baksın. İsteğe bağlı ön görünüşte taban altta olsun. Gerekirse kareleri seç veya döndür. Bu seçenek GPU gerektirmez ve yüzey derinliğini ölçmez.
 
-Obje oturumunu tekrar açmak için masaüstündeki adresi `#` sonrasındaki kimlikle birlikte sakla. Dosyalar, algılama sonuçları ve son STL seçimleri `backend/uploads` altında saklanır. Oturum bağlantısı fotoğraflara erişim sağlar.
-
-## Çalıştırma
-
-Telefon ve bilgisayar aynı Wi-Fi ağındayken `npm run docker:gpu` veya Windows başlatıcısı bilgisayarın özel ağ adresini QR kod için otomatik seçer. Ağ değişirse başlatıcıyı tekrar çalıştır. Doğrudan Docker Compose kullanıyorsan bilgisayarda uygulamayı Wi-Fi IP adresiyle aç veya `SCAN_PUBLIC_URL` ortam değişkenini ayarla. HTTP üzerinden telefonun fotoğraf çekme ve yükleme seçenekleri çalışır. Tarayıcı içinde canlı kamera için HTTPS gerekir. Misafir ağlarında cihazlar arası bağlantı engellenebilir.
-
-Windows’ta Docker imajları önceden oluşturulduysa proje dizininde PowerShell ile `.\sunum.ps1` çalıştır. Bu komut yerel GPU sürümünü yeniden derlemeden başlatır ve API, OCR modeli ve ekran kartını kontrol eder. Önceden oluşturulmuş CPU imajları için `.\sunum.ps1 -Cpu` kullan. Kod değişikliklerinden sonra önce ilgili Docker imajlarını yeniden oluştur. Bilgisayarda http://localhost:8080 üzerinden dosya yükleyebilirsin. Telefonla canlı çekim için bilgisayarda HTTPS adresini aç.
-
-Docker ile:
-
-```sh
-docker compose up --build
-```
-
-Web arayüzü `http://localhost:8080` adresinde açılır. Telefon kamerası tarayıcıda güvenli bağlam (HTTPS veya localhost) gerektirir. Telefonu QR ile bağlamak için uygulamayı HTTPS alan adı üzerinden sunun; bilgisayarın LAN IP'sini HTTP ile kullanmak çoğu telefonda kamera izni vermez.
-
-Yerel geliştirmede proje kök klasöründe tek terminalden başlatın:
-
-```powershell
-npm run dev
-```
-
-Bu komut FastAPI ve Vite arayüzünü birlikte başlatır. İlk kurulumda proje kökünde `npm install` ve `python -m pip install -r backend/requirements.txt` komutlarını çalıştırın. Docker dışında BiRefNet Lite için Python 3.11 veya üstüyle bir kez `python backend/install_segmenter.py` çalıştırın. Docker imajı oluşturulurken bu adım otomatik yapılır. OCR için Tesseract 5 ile `tur` ve `eng` dil verileri gerekir. Tarayıcıda terminalin verdiği **Local** adresini açın. `http://127.0.0.1:8000/api/health` yanıtındaki `segmenter` alanı etkin nesne algılayıcısını gösterir.
-
-QR, geliştirme modunda bilgisayarın Wi-Fi/Ethernet IP adresini kullanır; telefon ve bilgisayar aynı ağa bağlı olmalı. Canlı kamera tarayıcı izni için HTTPS istediğinden, `http://192.168...` ile telefon sayfası açılsa bile kamera engellenebilir. HTTPS tüneli/alan adı kullanıyorsanız Vite portunu sabitleyip başlamadan önce PowerShell'de ayarlayın: `$env:SCAN_PORT='5173'; $env:SCAN_PUBLIC_URL='https://alan-adiniz'; npm run dev`. QR bu HTTPS adresini kullanır. Üretimde HTTPS reverse proxy arkasında çalıştırın.
-
-### Telefonda HTTPS ile tarama (Windows, geçici test adresi)
-
-Cloudflare Quick Tunnel hesap veya alan adı olmadan geçici `trycloudflare.com` HTTPS adresi verir. Bu adres geçicidir; terminal kapanınca tünel kapanır. Tünel URL'si olan herkes yerel geliştirme sunucusuna erişebilir, bu yüzden gerçek/özel belgelerle test etmeyin.
-
-1. PowerShell'de `winget install -e --id Cloudflare.cloudflared` komutuyla `cloudflared` kurun. Kurulum bitince PowerShell'i kapatıp yeniden açın; `cloudflared --version` çalıştığını doğrular. Cloudflare, Windows sürümünü resmi indirme sayfasında da sunuyor.
-2. Eski Vite terminalini `Ctrl+C` ile kapatın. Proje kökünde PowerShell terminal 1'de uygulamayı başlatın:
-
-   ```powershell
-   $env:SCAN_PORT='5173'
-   npm run dev
-   ```
-
-   `[api] Backend is ready` ve Vite'ın `localhost:5173` satırlarını bekleyin.
-3. İkinci PowerShell terminalinde tüneli açın:
-
-   ```powershell
-   cloudflared tunnel --url http://127.0.0.1:5173
-   ```
-
-   Çıktıda `https://....trycloudflare.com` benzeri adres görünür. Tünel terminalini açık bırakın.
-4. İlk terminalde `Ctrl+C` ile uygulamayı durdurup HTTPS adresini QR'a tanıtın. `....` kısmını kendi tünel adresinle değiştir:
-
-   ```powershell
-   $env:SCAN_PORT='5173'
-   $env:SCAN_PUBLIC_URL='https://....trycloudflare.com'
-   npm run dev
-   ```
-
-5. Bilgisayarda da aynı `https://....trycloudflare.com` adresini aç. Tarama oturumu başlat; QR artık localhost yerine bu HTTPS adresini taşır. Telefonla QR'ı okut ve kamera iznini ver. Tünel ve uygulama terminallerini açık tut.
-
-Yeni bir Quick Tunnel başlattığında URL değişir; 4. adımdaki `SCAN_PUBLIC_URL` değerini yeni URL ile güncelle. Vite, tünel host adını yalnızca bu adrese izin verecek şekilde kabul eder.
-
-## Şu an çalışan akış
-
-1. Belge veya obje oturumu açılır. Telefonun erişebildiği bir adreste masaüstünde QR gösterilir. Yerel `localhost` bağlantısında aynı cihazın kamerası ve dosya yükleme seçenekleri kullanılabilir.
-2. Telefon QR bağlantısını açar, kamera izni alır ve JPEG görüntüyü API'ye yükler. Obje ekranında dosya seçerek birden fazla görseli toplu yüklemek de mümkündür.
-3. Basılı sayfalarda PDF, görüntü üzerinde aranabilir metin katmanı içerir. Görsel modelle okunan veya elle düzeltilen sayfalar seçilebilir dijital metin olarak dizilir. Word ve TXT çıktıları aynı metni kullanır.
-4. Oturum bağlantısını gizli tutun. Belge fotoğrafları, kırpma ayarları, kaydedilmiş metin ve obje taramaları Docker veri biriminde kalır. Bağlantıyı yeniden açıp metin seçeneğine geçtiğinizde son kayıt yüklenir. Yeni sayfa eklendiğinde veya kırpma değiştiğinde metni yeniden tanıtın. Eski sürüme ait indirme bağlantıları artık geçerli olmaz.
+Obje oturumunu tekrar açmak için masaüstündeki adresi `#` sonrasındaki kimlikle birlikte sakla. Docker taramaları `scan-data` biriminde, COLMAP model önbelleğini `colmap-cache` biriminde tutar. Docker dışında taramalar `backend/uploads` altında saklanır. Oturum bağlantısı fotoğraflara erişim sağlar.
 
 ## Güvenlik ve saklama
 
-Uygulama ev veya okul ağı için tasarlandı. Tarama bağlantısını bilen herkes o taramanın fotoğraflarını görebilir. İnternete açacaksan HTTPS kullan ve bir erişim kodu belirle. Ayarları proje kökündeki `.env` dosyasına yaz:
+Uygulama ev veya okul ağı için tasarlandı. Tarama bağlantısını bilen herkes o taramanın fotoğraflarını görebilir. İnternete açacaksan HTTPS kullan ve bir erişim kodu belirle.
+
+**Erişim kodu** için proje kökünde `.env` oluştur. Dosyaya `SCAN_ACCESS_CODE=` satırını ekle ve eşittirden sonra kendi uzun, rastgele kodunu yaz. Ayarları uygulamak için 4. adımdaki kendi Compose komutunu yeniden çalıştır. `.env` dosyasını Git'e ekleme.
+
+`SCAN_PUBLIC_URL` ile bilgisayarda localhost üzerinden açılan uygulamanın QR kodunda kullanacağı tam adresi ayarlayabilirsin.
+
+**Özel Ollama portu** kullanacaksan ayrı bir PowerShell'de `$env:OLLAMA_HOST='127.0.0.1:11435'; ollama serve` çalıştır. Docker için aşağıdaki satırları `.env` dosyasına ekleyip ilgili Compose komutunu yeniden çalıştır. Standart kurulumda bu satırlar gerekmez.
+
+```dotenv
+OCR_OLLAMA_URL=http://host.docker.internal:11435
+SCAN_FACE_URL=http://host.docker.internal:11435
+```
+
+Windows başlatıcısı iki adresi de 11434'e ayarlar. Özel portta doğrudan Compose kullan. `OCR_MODEL` belge modelini değiştirir. 3D yön tahmininde yerel `qwen3.5:4b` kullanılır.
 
 | Ayar | Anlamı |
 |---|---|
@@ -182,14 +233,37 @@ Tek fotoğraf veya sayfa silmek için `DELETE /api/sessions/KIMLIK/captures/NUMA
 
 JPEG, PNG ve WebP yanında iPhone'un HEIC fotoğrafları da sunucuda okunur.
 
+## Teknoloji seçimi
+
+- **React + TypeScript + Vite:** küçük ve hızlı web arayüzü, mobil tarayıcı uyumu.
+- **FastAPI + OpenCV:** görsel kabulü, belge perspektif düzeltme ve görüntü iyileştirme.
+- **Tesseract OCR (tur+eng) + ReportLab** ile aranabilir PDF oluşturma.
+- **python-docx:** OCR metnini düzenlenebilir Word belgesi olarak verme.
+- **Docker Compose:** web ve API'yi tek komutla başlatma.
+- **QR kod:** telefon tarayıcısını aynı tarama oturumuna bağlama.
+
+## Docker olmadan geliştirme
+
+Node.js 20, Python 3.12, Tesseract 5 ile Türkçe ve İngilizce dil verilerini kur. Proje kökünde aşağıdaki komutları çalıştır. Bu seçenek Docker kurulumundan bağımsızdır.
+
+```powershell
+python -m venv backend/.venv
+.\backend\.venv\Scripts\Activate.ps1
+python -m pip install -r backend/requirements.txt
+python backend/install_segmenter.py
+npm ci
+npm run dev
+```
+
+Terminaldeki **Local** adresini aç. Geliştirme modunda Vite arayüzü ve FastAPI birlikte başlar. API kontrol adresi `http://127.0.0.1:8000/api/health` olur. Yerel Ollama varsayılan olarak `127.0.0.1:11434` adresinde aranır. Ayrıntılı 3D için CUDA, ALIKED ve LightGlue destekli COLMAP gerekir. Gerekirse `SCAN_COLMAP` ortam değişkenine çalıştırılabilir dosyanın yolunu ata.
+
 ## Doğrulama
 
 `.github/workflows/test.yml` her gönderimde sunucu testlerini Tesseract ile birlikte çalıştırır ve arayüzü derler.
 
-Çalışan Docker servislerinde PowerShell ile aşağıdaki kontrolleri çalıştırabilirsiniz. HTTP testi iki örnek oturum oluşturur, sentetik görselleri yükler ve Nginx üzerinden çıktıların içeriğini kontrol eder.
+Arayüzü ayrıca derlemek için Node.js 20 ile `npm ci` ve `npm run build` çalıştır. Çalışan Docker servislerinde PowerShell ile aşağıdaki kontrolleri çalıştırabilirsiniz. HTTP testi iki örnek oturum oluşturur, sentetik görselleri yükler ve Nginx üzerinden çıktıların içeriğini kontrol eder.
 
 ```powershell
-npm run build
 docker compose exec -T backend python -m unittest discover
 Get-Content -Raw -Encoding UTF8 scripts/check_api.py | docker compose exec -T backend python -
 ```
